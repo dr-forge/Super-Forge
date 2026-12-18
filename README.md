@@ -11,8 +11,10 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
   - `sf-dictation`: Local-first dictation state machine (`Idle -> Recording -> Transcribing -> Cleaning -> Injecting -> Idle`) with push-to-talk, hands-free latch, Esc cancel, Command Mode, 300 ms 16 kHz `PreRollBuffer`, energy/VAD hallucination guard, pluggable `SttEngine`, and two-pass cleanup (Pass A deterministic rules + Pass B LLM polish with style/app overrides and guardrails).
   - `sf-mock-server`: Local HTTP server providing `/v1/models`, `/v1/chat/completions` (both standard JSON and SSE streaming `stream: true`), `/mock-downloads/{file}` (with HTTP `Range` support), and local UI bridge endpoints (`/api/hardware`, `/api/catalog`, `/api/recommend`, `/api/dictation/cleanup`, `/api/mcp/plugins`, `/api/workspace/rules`) for deterministic integration and Playwright tests.
 - **Desktop GUI (`apps/desktop`)**:
-  - Tauri v2 + React + TypeScript workspace modeled after OpenCode's clean, dark-first layout with a Light Mode toggle.
-  - Includes first-run 4-slot model setup, hardware-aware recommender, polite capability gating banners, incremental SSE streaming chat, inline slash command autocomplete (`/help`, `/clear`, `/theme`, `/models`, `/branch`, `/checkpoint`, `/rewind`, `/mcp`, `/rules`), branching chats & checkpoint/rewind, Artifacts/canvas split pane, One-Click MCP Plugins drawer, Project Rules & Memory (`SUPERFORGE.md`) editor, `Ctrl/Cmd+K` / `Ctrl/Cmd+P` command palette, subtle footer telemetry (tokens, hardware RAM/VRAM budget, active slots), and floating Dictation HUD pill with live RMS waveform bars.
+  - Tauri v2 + React + TypeScript desktop app with an original, simple dark-first workspace layout.
+  - **Claude-style left chat sidebar** (visible by default, collapsible): `+ New chat`, chat history list with branch indicators, and a single corner **Settings** button.
+  - **Uncluttered main workspace**: calm empty home state, clean conversation view, right-hand `Artifact Canvas` split pane when an artifact is open, inline **Model Switcher** (`Auto-Delegate` or direct model) inside the composer, polite capability gating for Mic & Live, slash commands (`/help`, `/clear`, `/branch`, `/checkpoint`, `/rewind`, `/settings`), `Ctrl/Cmd+K` & `Ctrl/Cmd+P` command palette, subtle footer telemetry, and floating Dictation HUD pill.
+  - **Unified Corner Settings Modal**: tabbed interface for **Models** (4-slot default models + hardware-aware Hugging Face catalog & recommender), **Appearance** (Dark / Light mode), **Rules & Memory** (`SUPERFORGE.md`), **MCP Plugins** (one-click toggles), and **Dictation** (hotkeys, Pass B style, HUD preview).
 - **CI Pipeline (`.github/workflows/ci.yml`)**:
   - `rust-workspace`: `cargo test --workspace` + `cargo clippy --workspace --all-targets -- -D warnings`.
   - `desktop-e2e`: builds `sf-mock-server`, builds `apps/desktop`, and runs headless Playwright E2E tests.
@@ -22,29 +24,39 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 
 - [x] Rust Cargo workspace (`sf-core`, `sf-models`, `sf-decision`, `sf-dictation`, `sf-mock-server`)
 - [x] Local runtime adapters (`LocalRuntimeManager` for Ollama & `llama.cpp`) and SSE streaming chat
-- [x] Tauri v2 desktop scaffold + OpenCode-style dark/light React/Vite/TypeScript frontend
-- [x] Core harness features: slash commands, branching & checkpoints/rewind, One-Click MCP Plugins drawer, Project Rules (`SUPERFORGE.md`), subtle footer telemetry
+- [x] Original dark-first Tauri v2 + React/Vite/TypeScript desktop GUI with Claude-style left chat sidebar, inline composer model switcher, and unified corner Settings modal
+- [x] Native Linux Tauri v2 release desktop binary (`apps/desktop/src-tauri/target/release/super-forge-desktop`) + release workspace binary (`target/release/sf-mock-server`)
 - [x] GitHub Actions CI workflow (`.github/workflows/ci.yml`)
-- [x] Automated Rust test suite: **30 passing** (`cargo test --workspace`, zero warnings under `-D warnings`)
-- [x] Headless Playwright E2E UI test suite: **7 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] Automated Rust test suite: **30 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **5 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 
 - Dark Mode Home: `docs/screenshots/home-dark.png`
 - Light Mode Active Workspace + Artifact Canvas: `docs/screenshots/workspace-light.png`
 
-## Running Tests
+## Building & Running Tests
 
-### Rust Workspace
+### Rust Workspace Tests & Release Binary
 ```bash
-cargo test --workspace
+RUSTFLAGS="-D warnings" cargo test --workspace
+cargo build --release --workspace
 ```
 
-### Frontend Build & Typecheck
+### Frontend Production Bundle
 ```bash
 cd apps/desktop
 npm install
 npm run build
+```
+
+### Native Linux Tauri v2 Desktop Release Build
+Prerequisites on Debian/Ubuntu Linux:
+`pkg-config`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libasound2-dev`, and `libssl-dev`.
+```bash
+cd apps/desktop && npm run build
+cd /workspace/super-forge
+cargo build --release --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
 ### Headless Playwright E2E Tests
@@ -52,10 +64,6 @@ npm run build
 cd apps/desktop
 npm run test:e2e
 ```
-
-### Tauri v2 Native Desktop Build Prerequisites (Linux)
-Building `apps/desktop/src-tauri` natively on Linux requires system development headers:
-`pkg-config`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libasound2-dev`, and `libssl-dev`.
 
 ## License
 

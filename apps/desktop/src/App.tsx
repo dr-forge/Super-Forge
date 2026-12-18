@@ -1,38 +1,48 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArtifactCanvas } from "./components/ArtifactCanvas";
+import { ChatSidebar } from "./components/ChatSidebar";
 import { CommandPalette, PaletteAction } from "./components/CommandPalette";
+import { Composer, SLASH_COMMANDS } from "./components/Composer";
 import { DictationHud } from "./components/DictationHud";
-import { McpPluginsDrawer } from "./components/McpPluginsDrawer";
-import { ModelSetupModal } from "./components/ModelSetupModal";
-import { ProjectRulesModal } from "./components/ProjectRulesModal";
-import { Sidebar } from "./components/Sidebar";
+import { SettingsModal } from "./components/SettingsModal";
 import {
+  cleanupDictationPassA,
   fetchHardware,
   fetchMcpPlugins,
+  fetchRecommendations,
   fetchWorkspaceRules,
   routeTaskViaDecisionModel,
   streamChatCompletion,
 } from "./lib/api";
-import { checkCapability, GatingResult } from "./lib/gating";
 import {
-  AgentMode,
+  CatalogSlot,
+  ChatMessageItem,
   ChatSessionItem,
+  DictationState,
+  DictationStyle,
   HardwareProfile,
   McpPluginItem,
+  ModelRef,
   ModelSlotsConfig,
+  PreferencePriority,
+  Recommendation,
+  SettingsTab,
   ThemeMode,
   WorkspaceRulesItem,
 } from "./types/domain";
 
+const INITIAL_CHAT_MODELS: ModelRef[] = [
+  { id: "qwen2.5-coder-7b-q4", displayName: "Qwen2.5-Coder 7B", provider: "llama_cpp" },
+  { id: "deepseek-r1-distill-8b", displayName: "DeepSeek-R1-Distill 8B", provider: "llama_cpp" },
+  { id: "llama-3.3-70b-q4", displayName: "Llama 3.3 70B", provider: "open_ai_compat" },
+];
+
 const INITIAL_SLOTS: ModelSlotsConfig = {
   defaultChatMode: "auto_delegate",
-  defaultChatModel: {
-    id: "qwen2.5-coder-7b-q4",
-    displayName: "Qwen2.5-Coder 7B Instruct (Q4_K_M)",
-    provider: "llama_cpp",
-  },
+  defaultChatModel: INITIAL_CHAT_MODELS[0],
   decisionModel: {
-    id: "qwen2.5-1.5b-decision-q4",
-    displayName: "Qwen2.5 1.5B Instruct (Q4_K_M)",
+    id: "qwen2.5-1.5b-decision",
+    displayName: "Qwen2.5 1.5B Decision",
     provider: "llama_cpp",
   },
   sttModel: null,
@@ -40,913 +50,832 @@ const INITIAL_SLOTS: ModelSlotsConfig = {
   multimodalModel: null,
 };
 
-const DEFAULT_PLUGINS: McpPluginItem[] = [
-  {
-    id: "filesystem",
-    name: "Local Filesystem",
-    description: "Scoped read/write access inside the active workspace directory.",
-    transport: "stdio",
-    enabled: true,
-  },
-  {
-    id: "git-workflows",
-    name: "Git & PR Workflows",
-    description: "Branch inspection, inline diff review, commit history, and PR helpers.",
-    transport: "stdio",
-    enabled: true,
-  },
-  {
-    id: "local-rag",
-    name: "Local Codebase RAG",
-    description: "Incremental symbol & semantic index over local repositories.",
-    transport: "stdio",
-    enabled: false,
-  },
-  {
-    id: "sandboxed-terminal",
-    name: "Sandboxed Terminal",
-    description: "Command execution with Decision Model safety review in auto-mode.",
-    transport: "stdio",
-    enabled: true,
-  },
-  {
-    id: "web-research",
-    name: "Web Search & Docs",
-    description: "Fetch documentation and run deep research queries.",
-    transport: "http",
-    enabled: false,
-  },
-];
-
-const DEFAULT_RULES: WorkspaceRulesItem = {
-  filename: "SUPERFORGE.md",
-  content:
-    "# Super Forge Project Rules\n\n- Prefer clean, minimal domain types.\n- Run workspace tests before merging.\n",
-};
-
-interface SlashCommandSpec {
-  cmd: string;
-  usage: string;
-  description: string;
+function nowLabel(): string {
+  return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-const SLASH_COMMANDS: SlashCommandSpec[] = [
-  { cmd: "/help", usage: "/help", description: "List available slash commands" },
-  { cmd: "/clear", usage: "/clear", description: "Clear active session messages" },
-  { cmd: "/theme", usage: "/theme", description: "Toggle Dark / Light mode" },
-  { cmd: "/models", usage: "/models", description: "Open 4-Slot Model Setup & Recommender" },
-  { cmd: "/branch", usage: "/branch <name>", description: "Fork a new chat branch from current state" },
-  { cmd: "/checkpoint", usage: "/checkpoint <label>", description: "Save a rewindable checkpoint" },
-  { cmd: "/rewind", usage: "/rewind", description: "Rewind active session to latest checkpoint" },
-  { cmd: "/mcp", usage: "/mcp", description: "Open One-Click MCP Plugins drawer" },
-  { cmd: "/rules", usage: "/rules", description: "Edit workspace Project Rules & Memory" },
-];
-
-const AGENT_MODES: AgentMode[] = ["Build", "Plan", "Chat"];
-
-function extractCodeArtifact(content: string): string | undefined {
-  const match = content.match(/\x60\x60\x60[a-zA-Z]*\n([\s\S]*?)\x60\x60\x60/);
-  return match?.[1]?.trim();
+function makeSession(index: number, title = "New chat", branchName = "main"): ChatSessionItem {
+  return {
+    id: `chat-${Date.now()}-${index}`,
+    title,
+    branchName,
+    updatedAt: nowLabel(),
+    messages: [],
+    checkpoints: [],
+  };
 }
 
-function formatMemoryBudget(hw: HardwareProfile | null): string {
-  if (!hw) return "local hardware";
-  const maxVram = hw.gpus.reduce((max, g) => Math.max(max, g.vram_mb), 0);
-  if (maxVram > 0) {
-    return `${(maxVram / 1024).toFixed(1)} GB VRAM`;
-  }
-  return `${(hw.total_ram_mb / 1024).toFixed(1)} GB RAM`;
-}
-
-function countActiveSlots(slots: ModelSlotsConfig): number {
-  let count = 0;
-  if (slots.defaultChatModel || slots.defaultChatMode === "auto_delegate") count += 1;
-  if (slots.decisionModel) count += 1;
-  if (slots.sttModel || slots.ttsModel) count += 1;
-  if (slots.multimodalModel) count += 1;
-  return count;
+function extractFirstCodeBlock(text: string): { code: string; title: string } | null {
+  const match = text.match(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/);
+  if (!match) return null;
+  const lang = match[1]?.trim() || "snippet";
+  const code = match[2].trim();
+  if (!code) return null;
+  return { code, title: `artifact.${lang}` };
 }
 
 export function App() {
   const [theme, setTheme] = useState<ThemeMode>("dark");
-  const [agentMode, setAgentMode] = useState<AgentMode>("Build");
-  const [slots, setSlots] = useState<ModelSlotsConfig>(INITIAL_SLOTS);
-  const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [artifactOpen, setArtifactOpen] = useState(false);
-  const [setupOpen, setSetupOpen] = useState(false);
-  const [setupSlot, setSetupSlot] = useState<"chat" | "decision" | "stt" | "multimodal">("chat");
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [dictationOpen, setDictationOpen] = useState(false);
-  const [mcpOpen, setMcpOpen] = useState(false);
-  const [rulesOpen, setRulesOpen] = useState(false);
-  const [liveModeActive, setLiveModeActive] = useState(false);
-  const [gatingAlert, setGatingAlert] = useState<Extract<GatingResult, { allowed: false }> | null>(null);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
-  const [hardware, setHardware] = useState<HardwareProfile | null>(null);
-  const [plugins, setPlugins] = useState<McpPluginItem[]>(DEFAULT_PLUGINS);
-  const [rules, setRules] = useState<WorkspaceRulesItem>(DEFAULT_RULES);
-  const [totalTokens, setTotalTokens] = useState(0);
+  const [sessions, setSessions] = useState<ChatSessionItem[]>(() => [makeSession(1)]);
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => "");
 
-  const [sessions, setSessions] = useState<ChatSessionItem[]>([
-    {
-      id: "session-main",
-      title: "Workspace Session",
-      branchName: "main",
-      messages: [],
-      checkpoints: [],
-    },
-  ]);
-  const [activeSessionId, setActiveSessionId] = useState("session-main");
-  const [prompt, setPrompt] = useState("");
-  const [sending, setSending] = useState(false);
+  useEffect(() => {
+    if (!activeSessionId && sessions.length > 0) {
+      setActiveSessionId(sessions[0].id);
+    }
+  }, [activeSessionId, sessions]);
 
   const activeSession = useMemo(
     () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
     [sessions, activeSessionId]
   );
 
-  const latestArtifact = useMemo(() => {
-    for (let i = activeSession.messages.length - 1; i >= 0; i--) {
-      if (activeSession.messages[i].artifactCode) {
-        return activeSession.messages[i].artifactCode;
-      }
-    }
-    return undefined;
-  }, [activeSession]);
+  const [input, setInput] = useState("");
+  const [isStreaming, setIsStreaming] = useState(false);
+  const [totalTokens, setTotalTokens] = useState(0);
 
-  const slashSuggestions = useMemo(() => {
-    if (!prompt.startsWith("/")) return [];
-    const token = prompt.split(/\s+/)[0].toLowerCase();
-    return SLASH_COMMANDS.filter((c) => c.cmd.startsWith(token));
-  }, [prompt]);
+  const [slots, setSlots] = useState<ModelSlotsConfig>(INITIAL_SLOTS);
+  const [availableChatModels, setAvailableChatModels] = useState<ModelRef[]>(INITIAL_CHAT_MODELS);
+
+  // Composer inline model switcher value: "auto_delegate" or model id
+  const [selectedModelValue, setSelectedModelValue] = useState<string>("auto_delegate");
+
+  // Unified Settings modal
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>("models");
+
+  // Hardware & recommender
+  const [hardwareSummary, setHardwareSummary] = useState("Detecting local hardware...");
+  const [hardwareProfile, setHardwareProfile] = useState<HardwareProfile | null>(null);
+  const [recSlot, setRecSlot] = useState<CatalogSlot>("chat");
+  const [recPriority, setRecPriority] = useState<PreferencePriority>("balanced");
+  const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
+  const [loadingRecs, setLoadingRecs] = useState(false);
+
+  // Rules & MCP
+  const [rules, setRules] = useState<WorkspaceRulesItem>({
+    filename: "SUPERFORGE.md",
+    content: "# Super Forge Workspace Rules\n- Keep changes minimal and verified.\n",
+  });
+  const [rulesSavedNotice, setRulesSavedNotice] = useState(false);
+  const [mcpPlugins, setMcpPlugins] = useState<McpPluginItem[]>([]);
+
+  // Dictation & Live mode
+  const [dictationState, setDictationState] = useState<DictationState>("idle");
+  const [dictationStyle, setDictationStyle] = useState<DictationStyle>("Polished");
+  const [liveSessionActive, setLiveSessionActive] = useState(false);
+  const dictationTimersRef = useRef<number[]>([]);
+
+  // Polite gating notice
+  const [gatingNotice, setGatingNotice] = useState<{
+    feature: string;
+    message: string;
+    targetSlot: CatalogSlot;
+  } | null>(null);
+
+  // Artifact Canvas
+  const [activeArtifact, setActiveArtifact] = useState<{ title: string; code: string } | null>(null);
+
+  // Quiet Command Palette (Ctrl+K / Ctrl+P)
+  const [paletteOpen, setPaletteOpen] = useState(false);
+
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
 
   useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
+  }, [activeSession?.messages.length, isStreaming]);
+
+  // Initial backend hydration
+  useEffect(() => {
     fetchHardware()
-      .then((res) => setHardware(res.profile))
-      .catch(() => {});
-    fetchMcpPlugins()
-      .then((list) => {
-        if (list.length > 0) setPlugins(list);
+      .then((res) => {
+        setHardwareProfile(res.profile);
+        setHardwareSummary(res.summary);
       })
+      .catch(() => {
+        setHardwareSummary("Local Linux VM · hardware telemetry offline");
+      });
+
+    fetchMcpPlugins()
+      .then((plugins) => setMcpPlugins(plugins))
       .catch(() => {});
+
     fetchWorkspaceRules()
       .then((r) => setRules(r))
       .catch(() => {});
   }, []);
 
+  // Load recommendations when Settings -> Models is open or slot/priority changes
   useEffect(() => {
-    function onKeyDown(e: KeyboardEvent) {
-      if (
-        (e.ctrlKey || e.metaKey) &&
-        (e.key.toLowerCase() === "p" ||
-          e.key.toLowerCase() === "k" ||
-          e.code === "KeyP" ||
-          e.code === "KeyK")
-      ) {
-        e.preventDefault();
-        setPaletteOpen((v) => !v);
-      } else if (e.key === "Escape") {
-        setPaletteOpen(false);
-        setSetupOpen(false);
-        setDictationOpen(false);
-        setMcpOpen(false);
-        setRulesOpen(false);
-      } else if (e.key === "Tab" && !setupOpen && !paletteOpen && !mcpOpen && !rulesOpen) {
-        const tag = (e.target as HTMLElement | null)?.tagName;
-        if (tag === "TEXTAREA" || tag === "BODY") {
-          e.preventDefault();
-          setAgentMode((curr) => AGENT_MODES[(AGENT_MODES.indexOf(curr) + 1) % AGENT_MODES.length]);
+    if (!settingsOpen || settingsTab !== "models") return;
+    let cancelled = false;
+    setLoadingRecs(true);
+    fetchRecommendations(recSlot, recPriority)
+      .then((res) => {
+        if (cancelled) return;
+        setHardwareProfile(res.hardware);
+        setHardwareSummary(res.summary);
+        setRecommendations(res.recommendations);
+      })
+      .catch(() => {
+        if (!cancelled) setRecommendations([]);
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingRecs(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsOpen, settingsTab, recSlot, recPriority]);
+
+  const openSettings = useCallback((tab: SettingsTab = "models") => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  const updateActiveSession = useCallback(
+    (updater: (session: ChatSessionItem) => ChatSessionItem) => {
+      setSessions((prev) =>
+        prev.map((s) => (s.id === activeSession.id ? updater(s) : s))
+      );
+    },
+    [activeSession?.id]
+  );
+
+  const handleNewChat = useCallback(() => {
+    const next = makeSession(sessions.length + 1);
+    setSessions((prev) => [next, ...prev]);
+    setActiveSessionId(next.id);
+    setActiveArtifact(null);
+    setGatingNotice(null);
+  }, [sessions.length]);
+
+  const handleDeleteSession = useCallback(
+    (id: string) => {
+      setSessions((prev) => {
+        const remaining = prev.filter((s) => s.id !== id);
+        if (remaining.length === 0) {
+          const fresh = makeSession(1);
+          setActiveSessionId(fresh.id);
+          return [fresh];
         }
-      }
-    }
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [setupOpen, paletteOpen, mcpOpen, rulesOpen]);
+        if (id === activeSessionId) {
+          setActiveSessionId(remaining[0].id);
+        }
+        return remaining;
+      });
+    },
+    [activeSessionId]
+  );
 
-  function openSetupFor(slot: "chat" | "decision" | "stt" | "multimodal") {
-    setGatingAlert(null);
-    setSetupSlot(slot);
-    setSetupOpen(true);
-  }
+  const handleCreateCheckpoint = useCallback(() => {
+    if (!activeSession) return;
+    const count = activeSession.messages.length;
+    const cp = {
+      id: `cp-${Date.now()}`,
+      label: `Checkpoint #${activeSession.checkpoints.length + 1} (${count} msgs)`,
+      messageCount: count,
+      timestamp: nowLabel(),
+    };
+    updateActiveSession((s) => ({
+      ...s,
+      checkpoints: [...s.checkpoints, cp],
+    }));
+    return cp.label;
+  }, [activeSession, updateActiveSession]);
 
-  function triggerDictation() {
-    const gate = checkCapability(slots, "voice_dictation");
-    if (!gate.allowed) {
-      setGatingAlert(gate);
-      return;
-    }
-    setGatingAlert(null);
-    setDictationOpen(true);
-  }
+  const handleRewindCheckpoint = useCallback(() => {
+    if (!activeSession || activeSession.checkpoints.length === 0) return false;
+    const latest = activeSession.checkpoints[activeSession.checkpoints.length - 1];
+    updateActiveSession((s) => ({
+      ...s,
+      messages: s.messages.slice(0, latest.messageCount),
+      updatedAt: nowLabel(),
+    }));
+    return latest.label;
+  }, [activeSession, updateActiveSession]);
 
-  function triggerLiveMultimodal() {
-    const gate = checkCapability(slots, "live_multimodal");
-    if (!gate.allowed) {
-      setGatingAlert(gate);
-      return;
-    }
-    setGatingAlert(null);
-    setLiveModeActive((v) => !v);
-  }
-
-  function createCheckpoint(label?: string) {
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === activeSession.id
-          ? {
-              ...s,
-              checkpoints: [
-                ...s.checkpoints,
-                {
-                  id: `cp-${Date.now()}`,
-                  label: label?.trim() || `Checkpoint #${s.checkpoints.length + 1}`,
-                  messageCount: s.messages.length,
-                },
-              ],
-            }
-          : s
-      )
-    );
-  }
-
-  function rewindToCount(count: number) {
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === activeSession.id
-          ? { ...s, messages: s.messages.slice(0, count) }
-          : s
-      )
-    );
-  }
-
-  function forkBranch(branchName?: string, upToMessageIndex?: number) {
-    const sanitized =
-      branchName?.trim().replace(/\s+/g, "-") || `branch-${sessions.length}`;
-    const sliceEnd =
-      typeof upToMessageIndex === "number"
-        ? upToMessageIndex + 1
-        : activeSession.messages.length;
-    const forkedMessages = activeSession.messages.slice(0, sliceEnd);
-    const id = `session-${Date.now()}`;
-    setSessions((prev) => [
-      ...prev,
-      {
-        id,
-        title: activeSession.title,
-        branchName: sanitized,
+  const handleBranchSession = useCallback(
+    (fromMessageIndex?: number) => {
+      if (!activeSession) return;
+      const sliced =
+        typeof fromMessageIndex === "number"
+          ? activeSession.messages.slice(0, fromMessageIndex + 1)
+          : [...activeSession.messages];
+      const branchNum = sessions.length + 1;
+      const forked: ChatSessionItem = {
+        id: `chat-${Date.now()}-branch`,
+        title: activeSession.title === "New chat" ? `Branch ${branchNum}` : activeSession.title,
+        branchName: `branch-${branchNum}`,
         parentBranchName: activeSession.branchName,
-        messages: forkedMessages,
+        updatedAt: nowLabel(),
+        messages: sliced,
         checkpoints: [],
-      },
-    ]);
-    setActiveSessionId(id);
-    setSidebarOpen(true);
-  }
+      };
+      setSessions((prev) => [forked, ...prev]);
+      setActiveSessionId(forked.id);
+      return forked.branchName;
+    },
+    [activeSession, sessions.length]
+  );
 
-  function appendSystemNote(content: string) {
-    const note = {
-      id: `sys-${Date.now()}`,
-      role: "assistant" as const,
-      content,
-      modelUsed: "super-forge",
-      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-    };
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === activeSession.id ? { ...s, messages: [...s.messages, note] } : s
-      )
-    );
-  }
+  const appendSystemNote = useCallback(
+    (content: string) => {
+      const msg: ChatMessageItem = {
+        id: `sys-${Date.now()}`,
+        role: "assistant",
+        content,
+        modelUsed: "system",
+        timestamp: nowLabel(),
+      };
+      updateActiveSession((s) => ({
+        ...s,
+        updatedAt: nowLabel(),
+        messages: [...s.messages, msg],
+      }));
+    },
+    [updateActiveSession]
+  );
 
-  function executeSlashCommand(input: string): boolean {
-    const trimmed = input.trim();
-    if (!trimmed.startsWith("/")) return false;
-    const [rawCmd, ...rest] = trimmed.split(/\s+/);
-    const cmd = rawCmd.toLowerCase();
-    const arg = rest.join(" ").trim();
+  const handleModelSwitcherChange = (val: string) => {
+    setSelectedModelValue(val);
+    if (val === "auto_delegate") {
+      setSlots((prev) => ({ ...prev, defaultChatMode: "auto_delegate" }));
+    } else {
+      const found = availableChatModels.find((m) => m.id === val) ?? null;
+      setSlots((prev) => ({
+        ...prev,
+        defaultChatMode: "direct",
+        defaultChatModel: found ?? prev.defaultChatModel,
+      }));
+    }
+  };
 
-    switch (cmd) {
-      case "/help":
-        appendSystemNote(
-          "Available slash commands:\n" +
-            SLASH_COMMANDS.map((c) => `• ${c.usage} — ${c.description}`).join("\n")
-        );
-        return true;
-      case "/clear":
-        setSessions((prev) =>
-          prev.map((s) =>
-            s.id === activeSession.id ? { ...s, messages: [] } : s
-          )
-        );
-        setArtifactOpen(false);
-        return true;
-      case "/theme":
-        setTheme((t) => (t === "dark" ? "light" : "dark"));
-        return true;
-      case "/models":
-        openSetupFor("chat");
-        return true;
-      case "/branch":
-        forkBranch(arg || undefined);
-        return true;
-      case "/checkpoint":
-        createCheckpoint(arg || undefined);
-        setSidebarOpen(true);
-        return true;
-      case "/rewind": {
-        const latest = activeSession.checkpoints[activeSession.checkpoints.length - 1];
-        if (latest) {
-          rewindToCount(latest.messageCount);
-        }
-        return true;
+  const handleActivateModel = (slot: CatalogSlot, model: ModelRef) => {
+    setSlots((prev) => {
+      if (slot === "chat") {
+        return { ...prev, defaultChatModel: model };
       }
-      case "/mcp":
-        setMcpOpen(true);
-        return true;
-      case "/rules":
-        setRulesOpen(true);
-        return true;
-      default:
-        return false;
+      if (slot === "decision") {
+        return { ...prev, decisionModel: model };
+      }
+      if (slot === "stt") {
+        return { ...prev, sttModel: model };
+      }
+      if (slot === "tts") {
+        return { ...prev, ttsModel: model };
+      }
+      return { ...prev, multimodalModel: model };
+    });
+
+    if (slot === "chat") {
+      setAvailableChatModels((prev) =>
+        prev.some((m) => m.id === model.id) ? prev : [model, ...prev]
+      );
     }
-  }
+    if (slot === "stt" || slot === "multimodal") {
+      setGatingNotice(null);
+    }
+  };
 
-  async function handleSend() {
-    const text = prompt.trim();
-    if (!text || sending) return;
+  const handleClearSlot = (slot: CatalogSlot) => {
+    setSlots((prev) => {
+      if (slot === "stt") return { ...prev, sttModel: null, ttsModel: null };
+      if (slot === "multimodal") {
+        setLiveSessionActive(false);
+        return { ...prev, multimodalModel: null };
+      }
+      return prev;
+    });
+  };
 
-    if (text.startsWith("/") && executeSlashCommand(text)) {
-      setPrompt("");
+  const cancelDictation = useCallback(() => {
+    for (const id of dictationTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    dictationTimersRef.current = [];
+    setDictationState("idle");
+  }, []);
+
+  const handleTriggerDictation = useCallback(() => {
+    if (!slots.sttModel) {
+      setGatingNotice({
+        feature: "Voice Dictation",
+        message:
+          "Voice dictation requires an active STT model. Download and activate one in Settings → Models.",
+        targetSlot: "stt",
+      });
       return;
     }
 
-    const gate = checkCapability(slots, "chat");
-    if (!gate.allowed) {
-      setGatingAlert(gate);
+    if (dictationState !== "idle") {
+      cancelDictation();
       return;
     }
 
-    setSending(true);
-    setPrompt("");
-    const sessionId = activeSession.id;
-    const nowTime = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    const userMsg = {
+    setGatingNotice(null);
+    setDictationState("recording");
+
+    const t1 = window.setTimeout(() => setDictationState("transcribing"), 400);
+    const t2 = window.setTimeout(() => setDictationState("cleaning"), 800);
+    const t3 = window.setTimeout(async () => {
+      setDictationState("injecting");
+      let cleaned = "Inspect the Super Forge workspace build.";
+      try {
+        cleaned = await cleanupDictationPassA(
+          "um inspect the the superforge workspace build period"
+        );
+      } catch {
+        // Fallback when mock server is offline
+      }
+      setInput((prev) => (prev ? `${prev} ${cleaned}` : cleaned));
+      const t4 = window.setTimeout(() => setDictationState("idle"), 350);
+      dictationTimersRef.current.push(t4);
+    }, 1200);
+
+    dictationTimersRef.current = [t1, t2, t3];
+  }, [slots.sttModel, dictationState, cancelDictation]);
+
+  const handleTriggerLiveMode = useCallback(() => {
+    if (!slots.multimodalModel) {
+      setGatingNotice({
+        feature: "Live Multimodal Mode",
+        message:
+          "Live audio/video mode requires an active Multimodal model. Download and activate one in Settings → Models.",
+        targetSlot: "multimodal",
+      });
+      return;
+    }
+    setGatingNotice(null);
+    setLiveSessionActive((prev) => !prev);
+  }, [slots.multimodalModel]);
+
+  const handleSubmit = async () => {
+    const prompt = input.trim();
+    if (!prompt || isStreaming || !activeSession) return;
+    setInput("");
+    setGatingNotice(null);
+
+    // Handle slash commands locally
+    if (prompt.startsWith("/")) {
+      const cmd = prompt.split(/\s+/)[0].toLowerCase();
+      if (cmd === "/help") {
+        appendSystemNote(
+          SLASH_COMMANDS.map((c) => `${c.command} — ${c.description}`).join("\n")
+        );
+        return;
+      }
+      if (cmd === "/clear") {
+        updateActiveSession((s) => ({ ...s, messages: [], updatedAt: nowLabel() }));
+        setActiveArtifact(null);
+        return;
+      }
+      if (cmd === "/settings") {
+        openSettings("models");
+        return;
+      }
+      if (cmd === "/checkpoint") {
+        const label = handleCreateCheckpoint();
+        appendSystemNote(`Saved ${label}.`);
+        return;
+      }
+      if (cmd === "/rewind") {
+        const rewound = handleRewindCheckpoint();
+        if (!rewound) {
+          appendSystemNote("No checkpoints saved in this chat yet. Run /checkpoint first.");
+        }
+        return;
+      }
+      if (cmd === "/branch") {
+        const name = handleBranchSession();
+        if (name) {
+          appendSystemNote(`Branched conversation onto ${name}.`);
+        }
+        return;
+      }
+    }
+
+    const userMsg: ChatMessageItem = {
       id: `u-${Date.now()}`,
-      role: "user" as const,
-      content: text,
-      timestamp: nowTime,
+      role: "user",
+      content: prompt,
+      timestamp: nowLabel(),
     };
-
-    setSessions((prev) =>
-      prev.map((s) =>
-        s.id === sessionId
-          ? {
-              ...s,
-              title: s.messages.length === 0 ? text.slice(0, 32) : s.title,
-              messages: [...s.messages, userMsg],
-            }
-          : s
-      )
-    );
 
     const assistantId = `a-${Date.now() + 1}`;
+    const isFirstMessage = activeSession.messages.length === 0;
+    const derivedTitle = isFirstMessage
+      ? prompt.slice(0, 36) + (prompt.length > 36 ? "…" : "")
+      : activeSession.title;
+
+    let targetModelId =
+      selectedModelValue === "auto_delegate"
+        ? slots.defaultChatModel?.id ?? "qwen2.5-coder-7b-q4"
+        : selectedModelValue;
+    let routedVia: string | undefined;
+
+    setIsStreaming(true);
+
+    updateActiveSession((s) => ({
+      ...s,
+      title: derivedTitle,
+      updatedAt: nowLabel(),
+      messages: [
+        ...s.messages,
+        userMsg,
+        {
+          id: assistantId,
+          role: "assistant",
+          content: "",
+          streaming: true,
+          timestamp: nowLabel(),
+        },
+      ],
+    }));
 
     try {
-      let targetModel = slots.defaultChatModel?.id ?? "qwen2.5-coder-7b-q4";
-      let routedVia: string | undefined;
-
-      if (slots.defaultChatMode === "auto_delegate" && slots.decisionModel) {
-        const available = [
-          slots.defaultChatModel?.id,
-          slots.decisionModel.id,
-          slots.multimodalModel?.id,
-        ].filter((v): v is string => Boolean(v));
-
-        const route = await routeTaskViaDecisionModel(
-          slots.decisionModel.id,
-          text,
-          available
-        );
-        targetModel = route.target_model;
-        routedVia = `Auto-Delegate (${slots.decisionModel.id}) -> ${route.target_model}`;
+      if (selectedModelValue === "auto_delegate" && slots.decisionModel) {
+        try {
+          const decision = await routeTaskViaDecisionModel(
+            slots.decisionModel.id,
+            prompt,
+            availableChatModels.map((m) => m.id)
+          );
+          if (decision?.target_model) {
+            targetModelId = decision.target_model;
+            routedVia = `Auto-Delegate → ${decision.target_model}`;
+          }
+        } catch {
+          routedVia = `Auto-Delegate → ${targetModelId}`;
+        }
       }
 
-      // Insert placeholder streaming assistant message
-      setSessions((prev) =>
-        prev.map((s) =>
-          s.id === sessionId
-            ? {
-                ...s,
-                messages: [
-                  ...s.messages,
-                  {
-                    id: assistantId,
-                    role: "assistant" as const,
-                    content: "",
-                    modelUsed: targetModel,
-                    routedVia,
-                    streaming: true,
-                    timestamp: nowTime,
-                  },
-                ],
-              }
-            : s
-        )
-      );
-
-      const completion = await streamChatCompletion(targetModel, text, (delta) => {
+      const result = await streamChatCompletion(targetModelId, prompt, (delta) => {
         setSessions((prev) =>
-          prev.map((s) =>
-            s.id === sessionId
-              ? {
-                  ...s,
-                  messages: s.messages.map((m) =>
-                    m.id === assistantId ? { ...m, content: m.content + delta } : m
-                  ),
-                }
-              : s
-          )
+          prev.map((s) => {
+            if (s.id !== activeSession.id) return s;
+            return {
+              ...s,
+              messages: s.messages.map((m) =>
+                m.id === assistantId ? { ...m, content: m.content + delta } : m
+              ),
+            };
+          })
         );
       });
 
-      const artifactCode = extractCodeArtifact(completion.content);
-      if (artifactCode) {
-        setArtifactOpen(true);
-      }
-      setTotalTokens((prev) => prev + completion.totalTokens);
+      const artifact = extractFirstCodeBlock(result.content);
+      setTotalTokens((t) => t + result.totalTokens);
 
       setSessions((prev) =>
-        prev.map((s) =>
-          s.id === sessionId
-            ? {
-                ...s,
-                messages: s.messages.map((m) =>
-                  m.id === assistantId
-                    ? {
-                        ...m,
-                        content: completion.content,
-                        modelUsed: completion.model,
-                        artifactCode,
-                        streaming: false,
-                      }
-                    : m
-                ),
-              }
-            : s
-        )
+        prev.map((s) => {
+          if (s.id !== activeSession.id) return s;
+          return {
+            ...s,
+            updatedAt: nowLabel(),
+            messages: s.messages.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: result.content,
+                    modelUsed: result.model,
+                    routedVia,
+                    artifactCode: artifact?.code,
+                    artifactTitle: artifact?.title,
+                    streaming: false,
+                  }
+                : m
+            ),
+          };
+        })
       );
+
+      if (artifact) {
+        setActiveArtifact(artifact);
+      }
     } catch (err) {
-      const errorMsg = {
-        id: `e-${Date.now()}`,
-        role: "assistant" as const,
-        content: `Model backend error: ${err instanceof Error ? err.message : String(err)}`,
-        timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-      };
+      const message = err instanceof Error ? err.message : "Request failed";
       setSessions((prev) =>
-        prev.map((s) =>
-          s.id === sessionId
-            ? {
-                ...s,
-                messages: [
-                  ...s.messages.filter((m) => m.id !== assistantId),
-                  errorMsg,
-                ],
-              }
-            : s
-        )
+        prev.map((s) => {
+          if (s.id !== activeSession.id) return s;
+          return {
+            ...s,
+            messages: s.messages.map((m) =>
+              m.id === assistantId
+                ? {
+                    ...m,
+                    content: `Unable to reach model backend (${message}). Start sf-mock-server or configure a runtime in Settings → Models.`,
+                    streaming: false,
+                  }
+                : m
+            ),
+          };
+        })
       );
     } finally {
-      setSending(false);
+      setIsStreaming(false);
     }
-  }
+  };
 
-  const paletteActions: PaletteAction[] = [
-    {
-      id: "model-setup",
-      label: "Open 4-Slot Model Setup & Recommender",
-      shortcut: "/models",
-      onRun: () => openSetupFor("chat"),
-    },
-    {
-      id: "mcp-plugins",
-      label: "Manage One-Click MCP Plugins",
-      shortcut: "/mcp",
-      onRun: () => setMcpOpen(true),
-    },
-    {
-      id: "project-rules",
-      label: "Edit Project Rules & Memory (SUPERFORGE.md)",
-      shortcut: "/rules",
-      onRun: () => setRulesOpen(true),
-    },
-    {
-      id: "toggle-theme",
-      label: `Switch to ${theme === "dark" ? "Light" : "Dark"} Mode`,
-      shortcut: "/theme",
-      onRun: () => setTheme((t) => (t === "dark" ? "light" : "dark")),
-    },
-    {
-      id: "toggle-sidebar",
-      label: sidebarOpen ? "Hide Workspace Sidebar" : "Show Workspace Sidebar",
-      onRun: () => setSidebarOpen((v) => !v),
-    },
-    {
-      id: "create-checkpoint",
-      label: "Create Session Checkpoint",
-      shortcut: "/checkpoint",
-      onRun: () => {
-        createCheckpoint();
-        setSidebarOpen(true);
-      },
-    },
-    {
-      id: "fork-branch",
-      label: "Fork New Chat Branch",
-      shortcut: "/branch",
-      onRun: () => forkBranch(),
-    },
-    {
-      id: "start-dictation",
-      label: "Start Voice Dictation HUD",
-      onRun: triggerDictation,
-    },
-    {
-      id: "toggle-live",
-      label: "Toggle Live Multimodal Mode",
-      onRun: triggerLiveMultimodal,
-    },
-    {
-      id: "cycle-agent",
-      label: "Cycle Agent Mode (Build / Plan / Chat)",
-      shortcut: "Tab",
-      onRun: () =>
-        setAgentMode((curr) => AGENT_MODES[(AGENT_MODES.indexOf(curr) + 1) % AGENT_MODES.length]),
-    },
-  ];
+  // Keyboard shortcuts (Ctrl+K / Ctrl+P command palette, Esc cancel/close)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "p")) {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      } else if (e.key === "Escape") {
+        if (dictationState !== "idle") {
+          cancelDictation();
+        } else if (paletteOpen) {
+          setPaletteOpen(false);
+        } else if (settingsOpen) {
+          setSettingsOpen(false);
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [dictationState, cancelDictation, paletteOpen, settingsOpen]);
 
-  const isHome = activeSession.messages.length === 0;
-  const activeModelLabel =
-    slots.defaultChatMode === "auto_delegate"
-      ? `Auto-Delegate (${slots.defaultChatModel?.id ?? "unassigned"})`
-      : slots.defaultChatModel?.id ?? "No model active";
-  const activeSlotsCount = countActiveSlots(slots);
-
-  const promptCard = (
-    <div className="prompt-wrapper">
-      {slashSuggestions.length > 0 && (
-        <div className="slash-popover" data-testid="slash-popover">
-          {slashSuggestions.map((item) => (
-            <button
-              key={item.cmd}
-              type="button"
-              className="slash-item"
-              data-testid={`slash-opt-${item.cmd.slice(1)}`}
-              onClick={() => {
-                if (item.cmd === "/branch" || item.cmd === "/checkpoint") {
-                  setPrompt(`${item.cmd} `);
-                } else {
-                  setPrompt("");
-                  executeSlashCommand(item.cmd);
-                }
-              }}
-            >
-              <span className="slash-cmd">{item.usage}</span>
-              <span className="slash-desc">{item.description}</span>
-            </button>
-          ))}
-        </div>
-      )}
-      <div className="prompt-card">
-        <textarea
-          className="prompt-textarea"
-          placeholder="Ask anything..."
-          value={prompt}
-          onChange={(e) => setPrompt(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              handleSend();
-            }
-          }}
-          data-testid="prompt-input"
-        />
-        <div className="prompt-footer">
-          <div className="prompt-meta">
-            <button
-              type="button"
-              className="mode-chip"
-              data-testid="agent-mode-chip"
-              onClick={() =>
-                setAgentMode(
-                  (curr) => AGENT_MODES[(AGENT_MODES.indexOf(curr) + 1) % AGENT_MODES.length]
-                )
-              }
-            >
-              {agentMode}
-            </button>
-            <button
-              type="button"
-              className="model-badge"
-              data-testid="active-model-badge"
-              onClick={() => openSetupFor("chat")}
-            >
-              {activeModelLabel}
-            </button>
-          </div>
-          <div className="prompt-actions">
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={triggerDictation}
-              data-testid="dictation-trigger"
-            >
-              Mic
-            </button>
-            <button
-              type="button"
-              className={`icon-btn ${liveModeActive ? "active" : ""}`}
-              onClick={triggerLiveMultimodal}
-              data-testid="live-multimodal-trigger"
-            >
-              Live
-            </button>
-            <button
-              type="button"
-              className="send-btn"
-              disabled={sending || !prompt.trim()}
-              onClick={handleSend}
-              data-testid="send-prompt-btn"
-            >
-              {sending ? "..." : "Send"}
-            </button>
-          </div>
-        </div>
-      </div>
-      {isHome && (
-        <div className="key-hints">
-          <span>
-            <kbd>tab</kbd> agents
-          </span>
-          <span>
-            <kbd>ctrl+p</kbd> commands
-          </span>
-          <span>
-            <kbd>/</kbd> slash commands
-          </span>
-        </div>
-      )}
-    </div>
+  const paletteActions: PaletteAction[] = useMemo(
+    () => [
+      { id: "new-chat", label: "New chat", section: "Chats", onRun: handleNewChat },
+      { id: "toggle-sidebar", label: "Toggle chat sidebar", section: "View", onRun: () => setSidebarCollapsed((c) => !c) },
+      { id: "settings-models", label: "Settings: Models & Recommender", section: "Settings", onRun: () => openSettings("models") },
+      { id: "settings-appearance", label: "Settings: Appearance (Dark / Light)", section: "Settings", onRun: () => openSettings("appearance") },
+      { id: "settings-rules", label: "Settings: Rules & Memory", section: "Settings", onRun: () => openSettings("rules") },
+      { id: "settings-mcp", label: "Settings: MCP Plugins", section: "Settings", onRun: () => openSettings("mcp") },
+      { id: "settings-dictation", label: "Settings: Dictation", section: "Settings", onRun: () => openSettings("dictation") },
+      { id: "checkpoint", label: "Save checkpoint", section: "Session", onRun: () => { handleCreateCheckpoint(); } },
+      { id: "branch", label: "Fork current chat branch", section: "Session", onRun: () => { handleBranchSession(); } },
+    ],
+    [handleNewChat, openSettings, handleCreateCheckpoint, handleBranchSession]
   );
 
+  const activeSlotsCount = [
+    slots.defaultChatModel,
+    slots.decisionModel,
+    slots.sttModel,
+    slots.multimodalModel,
+  ].filter(Boolean).length;
+
+  const isEmptyChat = !activeSession || activeSession.messages.length === 0;
+
   return (
-    <div className="app-shell" data-testid="app-shell">
-      <header className={`topbar ${!isHome ? "bordered" : ""}`}>
-        <div className="topbar-group">
-          <button
-            type="button"
-            className={`icon-btn ${sidebarOpen ? "active" : ""}`}
-            onClick={() => setSidebarOpen((v) => !v)}
-            data-testid="sidebar-toggle"
-          >
-            Workspace
-          </button>
-          {!isHome && (
-            <span style={{ fontSize: 12, color: "var(--text-secondary)" }}>
-              {activeSession.title} · <span data-testid="active-branch-label">{activeSession.branchName}</span>
-            </span>
-          )}
-        </div>
-        <div className="topbar-group">
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => openSetupFor("chat")}
-            data-testid="open-model-setup"
-          >
-            Models
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setPaletteOpen(true)}
-            data-testid="open-command-palette"
-          >
-            Commands
-          </button>
-          <button
-            type="button"
-            className="icon-btn"
-            onClick={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-            data-testid="theme-toggle"
-          >
-            {theme === "dark" ? "Light" : "Dark"}
-          </button>
-        </div>
-      </header>
-
-      <div className="workspace-body">
-        {sidebarOpen && (
-          <Sidebar
-            sessions={sessions}
-            activeSessionId={activeSession.id}
-            slots={slots}
-            rules={rules}
-            onSelectSession={setActiveSessionId}
-            onNewSession={() => {
-              const id = `session-${Date.now()}`;
-              setSessions((prev) => [
-                ...prev,
-                {
-                  id,
-                  title: "New Session",
-                  branchName: `branch-${prev.length}`,
-                  messages: [],
-                  checkpoints: [],
-                },
-              ]);
-              setActiveSessionId(id);
-            }}
-            onCreateCheckpoint={() => createCheckpoint()}
-            onRewindCheckpoint={rewindToCount}
-            onOpenSlotSetup={openSetupFor}
-            onSaveRules={(content) => setRules((r) => ({ ...r, content }))}
-          />
-        )}
-
-        <main className="center-stage">
-          {gatingAlert && (
-            <div className="gating-banner" data-testid="capability-gating-banner">
-              <div>
-                <div className="gating-banner-title">{gatingAlert.title}</div>
-                <div className="gating-banner-msg">{gatingAlert.message}</div>
-              </div>
-              <div style={{ display: "flex", gap: 8, flexShrink: 0 }}>
-                <button
-                  type="button"
-                  className="send-btn"
-                  onClick={() => openSetupFor(gatingAlert.targetSlot)}
-                  data-testid="gating-open-settings"
-                >
-                  Open Model Setup
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  onClick={() => setGatingAlert(null)}
-                >
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          )}
-
-          {liveModeActive && (
-            <div className="live-banner" data-testid="live-multimodal-active">
-              <span>
-                Live Multimodal Mode active ({slots.multimodalModel?.displayName})
-              </span>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setLiveModeActive(false)}
-              >
-                Stop Live
-              </button>
-            </div>
-          )}
-
-          {isHome ? (
-            <div className="home-stage">
-              <div className="wordmark" aria-label="Super Forge">
-                <span className="wordmark-left">super</span>
-                <span className="wordmark-right">forge</span>
-              </div>
-              {promptCard}
-              <div className="home-tip">
-                <strong>Tip</strong> Configure your 4 model slots or switch to Auto-Delegate in{" "}
-                <button
-                  type="button"
-                  className="model-badge"
-                  onClick={() => openSetupFor("chat")}
-                >
-                  Models
-                </button>
-                .
-              </div>
-            </div>
-          ) : (
-            <>
-              <div className="chat-stream" data-testid="chat-stream">
-                {activeSession.messages.map((m, idx) => (
-                  <div key={m.id} className={`msg-card ${m.role}`} data-testid={`msg-${m.role}`}>
-                    <div className="msg-header">
-                      <span>{m.role === "user" ? "You" : m.modelUsed ?? "Assistant"}</span>
-                      <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        {m.routedVia && (
-                          <span className="route-badge" data-testid="auto-delegate-badge">
-                            {m.routedVia}
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          className="fork-btn"
-                          data-testid="fork-msg-btn"
-                          onClick={() => forkBranch(`fork-${idx + 1}`, idx)}
-                        >
-                          Fork
-                        </button>
-                        <span>{m.timestamp}</span>
-                      </div>
-                    </div>
-                    <div className="msg-content">
-                      {m.content}
-                      {m.streaming && <span className="stream-cursor">▍</span>}
-                    </div>
-                  </div>
-                ))}
-              </div>
-              <div className="chat-composer-dock">{promptCard}</div>
-            </>
-          )}
-        </main>
-
-        {artifactOpen && latestArtifact && (
-          <aside className="artifact-pane" data-testid="artifact-pane">
-            <div className="artifact-header">
-              <span>Artifact Canvas</span>
-              <button
-                type="button"
-                className="icon-btn"
-                onClick={() => setArtifactOpen(false)}
-              >
-                Close
-              </button>
-            </div>
-            <div className="artifact-body">
-              <pre className="artifact-code">{latestArtifact}</pre>
-            </div>
-          </aside>
-        )}
-      </div>
-
-      <footer className="app-footer">
-        <span data-testid="footer-path">~</span>
-        <div className="footer-telemetry" data-testid="footer-telemetry">
-          <span>{totalTokens} tok</span>
-          <span>·</span>
-          <span>{formatMemoryBudget(hardware)}</span>
-          <span>·</span>
-          <span>{activeSlotsCount}/4 slots</span>
-          <span>·</span>
-          <span data-testid="footer-version">0.1.0</span>
-        </div>
-      </footer>
-
-      <ModelSetupModal
-        open={setupOpen}
-        initialSlot={setupSlot}
-        slots={slots}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-        onUpdateSlots={setSlots}
-        onClose={() => setSetupOpen(false)}
+    <div className="app-shell" data-theme={theme} data-testid="app-shell">
+      <ChatSidebar
+        sessions={sessions}
+        activeSessionId={activeSession?.id ?? ""}
+        collapsed={sidebarCollapsed}
+        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        onSelectSession={(id) => {
+          setActiveSessionId(id);
+          setActiveArtifact(null);
+        }}
+        onNewChat={handleNewChat}
+        onDeleteSession={handleDeleteSession}
+        onOpenSettings={() => openSettings("models")}
       />
 
-      <McpPluginsDrawer
-        open={mcpOpen}
-        plugins={plugins}
-        onTogglePlugin={(id) =>
-          setPlugins((prev) =>
+      <div className="workspace-column">
+        {gatingNotice && (
+          <div className="gating-banner" data-testid="gating-banner" role="alert">
+            <span>
+              <strong>{gatingNotice.feature}:</strong> {gatingNotice.message}
+            </span>
+            <div className="gating-actions">
+              <button
+                type="button"
+                className="primary-sm-btn"
+                data-testid="gating-open-settings-btn"
+                onClick={() => {
+                  setRecSlot(gatingNotice.targetSlot);
+                  openSettings("models");
+                }}
+              >
+                Open Settings → Models
+              </button>
+              <button
+                type="button"
+                className="icon-btn"
+                aria-label="Dismiss notice"
+                onClick={() => setGatingNotice(null)}
+              >
+                ×
+              </button>
+            </div>
+          </div>
+        )}
+
+        {liveSessionActive && (
+          <div className="live-banner" data-testid="live-session-banner">
+            <span className="live-dot" />
+            <span>
+              Live multimodal active ({slots.multimodalModel?.displayName}) — audio, video & image stream ready.
+            </span>
+            <button
+              type="button"
+              className="subtle-btn"
+              onClick={() => setLiveSessionActive(false)}
+            >
+              End Live
+            </button>
+          </div>
+        )}
+
+        <div className={`workspace-body ${activeArtifact ? "with-artifact" : ""}`}>
+          <main className="chat-stage">
+            {isEmptyChat ? (
+              <div className="empty-home" data-testid="empty-home">
+                <div className="empty-hero">
+                  <h1 className="hero-title">Super Forge</h1>
+                  <p className="hero-subtitle">Local-first AI workspace</p>
+                </div>
+                <div className="empty-composer-wrap">
+                  <Composer
+                    value={input}
+                    onChange={setInput}
+                    onSubmit={handleSubmit}
+                    disabled={isStreaming}
+                    selectedModelValue={selectedModelValue}
+                    availableChatModels={availableChatModels}
+                    onModelChange={handleModelSwitcherChange}
+                    dictationState={dictationState}
+                    sttActive={Boolean(slots.sttModel)}
+                    multimodalActive={Boolean(slots.multimodalModel)}
+                    onTriggerDictation={handleTriggerDictation}
+                    onTriggerLiveMode={handleTriggerLiveMode}
+                  />
+                </div>
+              </div>
+            ) : (
+              <>
+                <div className="messages-scroll" data-testid="messages-list">
+                  <div className="messages-inner">
+                    {activeSession.messages.map((msg, idx) => (
+                      <article
+                        key={msg.id}
+                        className={`message-item role-${msg.role}`}
+                        data-testid={`message-${msg.role}`}
+                      >
+                        <div className="message-header">
+                          <span className="message-author">
+                            {msg.role === "user" ? "You" : "Super Forge"}
+                          </span>
+                          {msg.routedVia && (
+                            <span className="message-meta-pill">{msg.routedVia}</span>
+                          )}
+                          {!msg.routedVia && msg.modelUsed && msg.modelUsed !== "system" && (
+                            <span className="message-meta-pill">{msg.modelUsed}</span>
+                          )}
+                          <span className="message-time">{msg.timestamp}</span>
+                        </div>
+
+                        <div className="message-body">{msg.content || (msg.streaming ? "…" : "")}</div>
+
+                        {!msg.streaming && (
+                          <div className="message-actions">
+                            {msg.artifactCode && (
+                              <button
+                                type="button"
+                                className="msg-action-btn"
+                                onClick={() =>
+                                  setActiveArtifact({
+                                    title: msg.artifactTitle ?? "artifact.code",
+                                    code: msg.artifactCode!,
+                                  })
+                                }
+                              >
+                                Open Artifact
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              className="msg-action-btn"
+                              onClick={() => handleBranchSession(idx)}
+                            >
+                              Fork
+                            </button>
+                            <button
+                              type="button"
+                              className="msg-action-btn"
+                              onClick={() => { handleCreateCheckpoint(); }}
+                            >
+                              Checkpoint
+                            </button>
+                          </div>
+                        )}
+                      </article>
+                    ))}
+                    <div ref={messagesEndRef} />
+                  </div>
+                </div>
+
+                <div className="docked-composer-wrap">
+                  <Composer
+                    value={input}
+                    onChange={setInput}
+                    onSubmit={handleSubmit}
+                    disabled={isStreaming}
+                    selectedModelValue={selectedModelValue}
+                    availableChatModels={availableChatModels}
+                    onModelChange={handleModelSwitcherChange}
+                    dictationState={dictationState}
+                    sttActive={Boolean(slots.sttModel)}
+                    multimodalActive={Boolean(slots.multimodalModel)}
+                    onTriggerDictation={handleTriggerDictation}
+                    onTriggerLiveMode={handleTriggerLiveMode}
+                  />
+                </div>
+              </>
+            )}
+          </main>
+
+          {activeArtifact && (
+            <ArtifactCanvas
+              title={activeArtifact.title}
+              code={activeArtifact.code}
+              onClose={() => setActiveArtifact(null)}
+            />
+          )}
+        </div>
+
+        <footer className="telemetry-footer" data-testid="telemetry-footer">
+          <span>{hardwareSummary}</span>
+          <span className="telemetry-sep">·</span>
+          <span>{activeSlotsCount}/4 slots active</span>
+          <span className="telemetry-sep">·</span>
+          <span>{totalTokens} tokens</span>
+          <span className="telemetry-spacer" />
+          <span>v0.1.0</span>
+        </footer>
+      </div>
+
+      <SettingsModal
+        open={settingsOpen}
+        activeTab={settingsTab}
+        onSelectTab={setSettingsTab}
+        onClose={() => setSettingsOpen(false)}
+        theme={theme}
+        onSetTheme={setTheme}
+        slots={slots}
+        onSetDefaultChatMode={(mode) => {
+          setSlots((prev) => ({ ...prev, defaultChatMode: mode }));
+          if (mode === "auto_delegate") {
+            setSelectedModelValue("auto_delegate");
+          } else if (slots.defaultChatModel) {
+            setSelectedModelValue(slots.defaultChatModel.id);
+          }
+        }}
+        onClearSlot={handleClearSlot}
+        hardwareSummary={hardwareSummary}
+        hardwareProfile={hardwareProfile}
+        recSlot={recSlot}
+        recPriority={recPriority}
+        recommendations={recommendations}
+        loadingRecs={loadingRecs}
+        onChangeRecSlot={setRecSlot}
+        onChangeRecPriority={setRecPriority}
+        onActivateModel={handleActivateModel}
+        rules={rules}
+        onChangeRules={(content) => {
+          setRules((r) => ({ ...r, content }));
+          setRulesSavedNotice(false);
+        }}
+        onSaveRules={() => {
+          setRulesSavedNotice(true);
+          window.setTimeout(() => setRulesSavedNotice(false), 1800);
+        }}
+        rulesSavedNotice={rulesSavedNotice}
+        mcpPlugins={mcpPlugins}
+        onToggleMcpPlugin={(id) =>
+          setMcpPlugins((prev) =>
             prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p))
           )
         }
-        onClose={() => setMcpOpen(false)}
+        dictationStyle={dictationStyle}
+        onChangeDictationStyle={setDictationStyle}
+        onTestDictationHud={() => {
+          setSettingsOpen(false);
+          handleTriggerDictation();
+        }}
       />
 
-      <ProjectRulesModal
-        open={rulesOpen}
-        rules={rules}
-        onSave={(content) => setRules((r) => ({ ...r, content }))}
-        onClose={() => setRulesOpen(false)}
-      />
+      <DictationHud state={dictationState} onCancel={cancelDictation} />
 
       <CommandPalette
         open={paletteOpen}
         actions={paletteActions}
         onClose={() => setPaletteOpen(false)}
       />
-
-      <DictationHud
-        open={dictationOpen}
-        onInjectText={(text) =>
-          setPrompt((prev) => (prev ? `${prev} ${text}` : text))
-        }
-        onClose={() => setDictationOpen(false)}
-      />
     </div>
   );
 }
+
+export default App;
