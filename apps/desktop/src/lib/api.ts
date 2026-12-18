@@ -1,8 +1,10 @@
 import {
   CatalogSlot,
   HardwareProfile,
+  McpPluginItem,
   PreferencePriority,
   Recommendation,
+  WorkspaceRulesItem,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -30,6 +32,19 @@ export async function fetchRecommendations(
     `${MOCK_BASE}/api/recommend?slot=${encodeURIComponent(slot)}&priority=${encodeURIComponent(priority)}`
   );
   if (!res.ok) throw new Error(`Recommend fetch failed: ${res.status}`);
+  return res.json();
+}
+
+export async function fetchMcpPlugins(): Promise<McpPluginItem[]> {
+  const res = await fetch(`${MOCK_BASE}/api/mcp/plugins`);
+  if (!res.ok) throw new Error(`MCP plugins fetch failed: ${res.status}`);
+  const data = await res.json();
+  return (data.plugins ?? []) as McpPluginItem[];
+}
+
+export async function fetchWorkspaceRules(): Promise<WorkspaceRulesItem> {
+  const res = await fetch(`${MOCK_BASE}/api/workspace/rules`);
+  if (!res.ok) throw new Error(`Workspace rules fetch failed: ${res.status}`);
   return res.json();
 }
 
@@ -62,23 +77,74 @@ export async function routeTaskViaDecisionModel(
   return JSON.parse(raw);
 }
 
-export async function sendChatCompletion(
+export async function streamChatCompletion(
   modelId: string,
-  prompt: string
-): Promise<{ content: string; model: string }> {
+  prompt: string,
+  onToken: (delta: string) => void
+): Promise<{ content: string; model: string; totalTokens: number }> {
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       model: modelId,
+      stream: true,
       messages: [{ role: "user", content: prompt }],
     }),
   });
   if (!res.ok) throw new Error(`Chat completion failed: ${res.status}`);
-  const data = await res.json();
+
+  if (!res.body) {
+    const data = await res.json();
+    const content = data?.choices?.[0]?.message?.content ?? "";
+    onToken(content);
+    return {
+      content,
+      model: data?.model ?? modelId,
+      totalTokens: data?.usage?.total_tokens ?? 32,
+    };
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let assembled = "";
+  let model = modelId;
+  let totalTokens = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+
+    const lines = buffer.split(/\r?\n/);
+    buffer = lines.pop() ?? "";
+
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (!payload || payload === "[DONE]") continue;
+      try {
+        const parsed = JSON.parse(payload);
+        if (parsed.model) model = parsed.model;
+        const delta = parsed?.choices?.[0]?.delta?.content;
+        if (typeof delta === "string" && delta.length > 0) {
+          assembled += delta;
+          onToken(delta);
+        }
+        if (typeof parsed?.usage?.total_tokens === "number") {
+          totalTokens = parsed.usage.total_tokens;
+        }
+      } catch {
+        // Ignore partial non-JSON keepalive lines
+      }
+    }
+  }
+
   return {
-    content: data?.choices?.[0]?.message?.content ?? "",
-    model: data?.model ?? modelId,
+    content: assembled,
+    model,
+    totalTokens: totalTokens || Math.max(24, assembled.split(/\s+/).length + 24),
   };
 }
 

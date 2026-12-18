@@ -62,6 +62,7 @@ export interface ChatMessageItem {
   modelUsed?: string;
   routedVia?: string;
   artifactCode?: string;
+  streaming?: boolean;
   timestamp: string;
 }
 
@@ -69,8 +70,22 @@ export interface ChatSessionItem {
   id: string;
   title: string;
   branchName: string;
+  parentBranchName?: string;
   messages: ChatMessageItem[];
   checkpoints: { id: string; label: string; messageCount: number }[];
+}
+
+export interface McpPluginItem {
+  id: string;
+  name: string;
+  description: string;
+  transport: string;
+  enabled: boolean;
+}
+
+export interface WorkspaceRulesItem {
+  filename: string;
+  content: string;
 }
 
 export type DictationState =

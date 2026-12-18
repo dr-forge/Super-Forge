@@ -1,16 +1,22 @@
 use std::collections::HashMap;
+use std::convert::Infallible;
 use std::sync::Arc;
 
 use axum::{
     body::Body,
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
-    response::Response,
+    response::{
+        sse::{Event, Sse},
+        IntoResponse, Response,
+    },
     routing::{get, post},
     Json, Router,
 };
 use bytes::Bytes;
+use futures_util::stream;
 use serde::{Deserialize, Serialize};
+use sf_core::{default_mcp_plugins, WorkspaceRules};
 use sf_dictation::pass_a_deterministic;
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogSlot, PreferencePriority,
@@ -56,6 +62,8 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/catalog", get(api_catalog))
         .route("/api/recommend", get(api_recommend))
         .route("/api/dictation/cleanup", post(api_dictation_cleanup))
+        .route("/api/mcp/plugins", get(api_mcp_plugins))
+        .route("/api/workspace/rules", get(api_workspace_rules))
         .layer(cors)
         .with_state(state)
 }
@@ -90,31 +98,43 @@ struct ChatReqMessage {
 struct ChatReq {
     model: String,
     messages: Vec<ChatReqMessage>,
+    #[serde(default)]
+    stream: bool,
 }
 
-async fn chat_completions(Json(req): Json<ChatReq>) -> Json<serde_json::Value> {
-    let sys = req
-        .messages
+fn generate_mock_content(model: &str, messages: &[ChatReqMessage]) -> String {
+    let sys = messages
         .iter()
         .find(|m| m.role == "system")
         .map(|m| m.content.as_str())
         .unwrap_or("");
-    let user = req
-        .messages
+    let user = messages
         .iter()
         .rev()
         .find(|m| m.role == "user")
         .map(|m| m.content.as_str())
         .unwrap_or("");
 
-    let content = if sys.contains("ROUTE_TASK") {
+    if sys.contains("ROUTE_TASK") {
         let lower = user.to_lowercase();
         let (target, slot, rationale) = if lower.contains("image") || lower.contains("video") {
-            ("qwen2.5-omni-7b-q4", "multimodal", "Visual/audio input routed to Multimodal slot")
+            (
+                "qwen2.5-omni-7b-q4",
+                "multimodal",
+                "Visual/audio input routed to Multimodal slot",
+            )
         } else if lower.contains("quick") || lower.contains("classify") {
-            ("qwen2.5-1.5b-decision-q4", "decision", "Low-latency classification routed to Decision slot")
+            (
+                "qwen2.5-1.5b-decision-q4",
+                "decision",
+                "Low-latency classification routed to Decision slot",
+            )
         } else {
-            ("qwen2.5-coder-7b-q4", "default_chat", "Engineering & chat task routed to Default Chat slot")
+            (
+                "qwen2.5-coder-7b-q4",
+                "default_chat",
+                "Engineering & chat task routed to Default Chat slot",
+            )
         };
         serde_json::json!({
             "target_model": target,
@@ -125,7 +145,10 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Json<serde_json::Value> {
     } else if sys.contains("REVIEW_COMMAND") {
         let lower = user.to_lowercase();
         let (verdict, reason) = if lower.contains("push") || lower.contains("delete") {
-            ("ask_user", "Mutates shared or external state; confirm with user")
+            (
+                "ask_user",
+                "Mutates shared or external state; confirm with user",
+            )
         } else {
             ("allow", "Scoped local development command")
         };
@@ -152,10 +175,76 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Json<serde_json::Value> {
     } else {
         format!(
             "[{}] Processed request: \"{}\". All workspace checks are green.",
-            req.model,
+            model,
             user.trim()
         )
-    };
+    }
+}
+
+fn chunk_content_for_sse(content: &str) -> Vec<String> {
+    if content.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut current = String::new();
+    for ch in content.chars() {
+        current.push(ch);
+        if current.len() >= 18 && (ch == ' ' || ch == '\n') {
+            chunks.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        chunks.push(current);
+    }
+    chunks
+}
+
+async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
+    let content = generate_mock_content(&req.model, &req.messages);
+    let completion_tokens = content.split_whitespace().count().max(1);
+    let prompt_tokens = 24usize;
+    let total_tokens = prompt_tokens + completion_tokens;
+
+    if req.stream {
+        let model = req.model.clone();
+        let chunks = chunk_content_for_sse(&content);
+        let mut events: Vec<Result<Event, Infallible>> = chunks
+            .into_iter()
+            .map(|delta| {
+                let payload = serde_json::json!({
+                    "id": "chatcmpl-sf-mock-001",
+                    "object": "chat.completion.chunk",
+                    "model": model,
+                    "choices": [{
+                        "index": 0,
+                        "delta": { "content": delta },
+                        "finish_reason": null
+                    }]
+                });
+                Ok(Event::default().data(payload.to_string()))
+            })
+            .collect();
+
+        let final_payload = serde_json::json!({
+            "id": "chatcmpl-sf-mock-001",
+            "object": "chat.completion.chunk",
+            "model": req.model,
+            "choices": [{
+                "index": 0,
+                "delta": {},
+                "finish_reason": "stop"
+            }],
+            "usage": {
+                "prompt_tokens": prompt_tokens,
+                "completion_tokens": completion_tokens,
+                "total_tokens": total_tokens
+            }
+        });
+        events.push(Ok(Event::default().data(final_payload.to_string())));
+        events.push(Ok(Event::default().data("[DONE]")));
+
+        return Sse::new(stream::iter(events)).into_response();
+    }
 
     Json(serde_json::json!({
         "id": "chatcmpl-sf-mock-001",
@@ -167,11 +256,12 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Json<serde_json::Value> {
             "finish_reason": "stop"
         }],
         "usage": {
-            "prompt_tokens": 24,
-            "completion_tokens": 18,
-            "total_tokens": 42
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens
         }
     }))
+    .into_response()
 }
 
 async fn mock_download(
@@ -238,6 +328,16 @@ async fn api_catalog() -> Json<serde_json::Value> {
     }))
 }
 
+async fn api_mcp_plugins() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "plugins": default_mcp_plugins()
+    }))
+}
+
+async fn api_workspace_rules() -> Json<WorkspaceRules> {
+    Json(WorkspaceRules::default())
+}
+
 #[derive(Deserialize)]
 struct RecommendQuery {
     slot: Option<String>,
@@ -299,15 +399,19 @@ mod tests {
     use sf_models::ResumableDownloader;
     use tokio::net::TcpListener;
 
-    #[tokio::test]
-    async fn end_to_end_decision_routing_and_resumable_download_against_mock_server() {
+    async fn spawn_server() -> String {
         let app = build_router(MockServerState::default());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        let base_url = format!("http://{}", addr);
+        format!("http://{addr}")
+    }
+
+    #[tokio::test]
+    async fn end_to_end_decision_routing_and_resumable_download_against_mock_server() {
+        let base_url = spawn_server().await;
 
         let provider = OpenAiCompatProvider::new(&base_url, None);
         let engine = DecisionEngine::new(provider, "qwen2.5-1.5b-decision-q4");
@@ -347,5 +451,59 @@ mod tests {
         assert_eq!(res.sha256, expected_sha);
 
         let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+
+    #[tokio::test]
+    async fn sse_streaming_chat_completion_reassembles_chunks_and_terminates_with_done() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+        let resp = client
+            .post(format!("{base_url}/v1/chat/completions"))
+            .json(&serde_json::json!({
+                "model": "qwen2.5-coder-7b-q4",
+                "stream": true,
+                "messages": [{ "role": "user", "content": "Stream a status check" }]
+            }))
+            .send()
+            .await
+            .unwrap();
+
+        assert!(resp.status().is_success());
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(content_type.contains("text/event-stream"));
+
+        let body = resp.text().await.unwrap();
+        let mut assembled = String::new();
+        let mut chunk_count = 0usize;
+        let mut saw_done = false;
+        let mut saw_usage = false;
+
+        for line in body.lines() {
+            let Some(data) = line.strip_prefix("data: ") else {
+                continue;
+            };
+            if data == "[DONE]" {
+                saw_done = true;
+                break;
+            }
+            let json: serde_json::Value = serde_json::from_str(data).unwrap();
+            assert_eq!(json["object"], "chat.completion.chunk");
+            if let Some(delta) = json["choices"][0]["delta"]["content"].as_str() {
+                assembled.push_str(delta);
+                chunk_count += 1;
+            }
+            if json["usage"]["total_tokens"].as_u64().is_some() {
+                saw_usage = true;
+            }
+        }
+
+        assert!(chunk_count >= 2, "expected multiple SSE chunks, got {chunk_count}");
+        assert!(saw_done, "expected [DONE] sentinel");
+        assert!(saw_usage, "expected final chunk usage");
+        assert!(assembled.contains("Processed request: \"Stream a status check\""));
     }
 }
