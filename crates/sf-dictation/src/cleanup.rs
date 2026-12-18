@@ -109,24 +109,32 @@ fn clean_line(line: &str, custom_dictionary: &HashMap<String, String>) -> String
 }
 
 fn replace_phrase_ci(input: &str, phrase: &str, replacement: &str) -> String {
-    let lower = input.to_lowercase();
-    let needle = phrase.to_lowercase();
+    let needle = phrase.as_bytes();
+    if needle.is_empty() || input.len() < needle.len() {
+        return input.to_string();
+    }
+    let bytes = input.as_bytes();
     let mut result = String::with_capacity(input.len());
     let mut cursor = 0;
+    let mut i = 0;
 
-    while let Some(rel) = lower[cursor..].find(&needle) {
-        let start = cursor + rel;
-        let end = start + needle.len();
-        let left_ok = start == 0 || !input.as_bytes()[start - 1].is_ascii_alphanumeric();
-        let right_ok = end == input.len() || !input.as_bytes()[end].is_ascii_alphanumeric();
-        if left_ok && right_ok {
-            result.push_str(&input[cursor..start]);
-            result.push_str(replacement);
-            cursor = end;
-        } else {
-            result.push_str(&input[cursor..end]);
-            cursor = end;
+    while i + needle.len() <= bytes.len() {
+        if input.is_char_boundary(i)
+            && input.is_char_boundary(i + needle.len())
+            && bytes[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let right_ok =
+                i + needle.len() == bytes.len() || !bytes[i + needle.len()].is_ascii_alphanumeric();
+            if left_ok && right_ok {
+                result.push_str(&input[cursor..i]);
+                result.push_str(replacement);
+                i += needle.len();
+                cursor = i;
+                continue;
+            }
         }
+        i += 1;
     }
     result.push_str(&input[cursor..]);
     result
@@ -284,5 +292,14 @@ mod tests {
         let r3 = pass_b_llm_polish("did the build pass?", None, &cfg, &good, "mock").await;
         assert!(!r3.fell_back_to_pass_a);
         assert_eq!(r3.text, "Did the build pass?");
+    }
+
+    #[test]
+    fn pass_a_handles_unicode_case_expansion_without_panic() {
+        let dict = HashMap::new();
+        // Turkish capital dotted I ('İ', 2 UTF-8 bytes) expands to 3 bytes under to_lowercase()
+        let raw = "İSTANBUL report comma check status period";
+        let cleaned = pass_a_deterministic(raw, &dict);
+        assert_eq!(cleaned, "İSTANBUL report, check status.");
     }
 }

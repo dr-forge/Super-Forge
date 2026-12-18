@@ -1,8 +1,13 @@
+// Prevents additional console window on Windows in release.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use sf_core::{CapabilityGate, FeatureKind, GatingDecision, ModelSlotsConfig};
+use sf_core::{
+    evaluate_routine_prompt_safety, CapabilityGate, FeatureKind, GatingDecision, ModelSlotsConfig,
+    RoutineRegistry, RoutineSafetyPolicy, ScheduledRoutine,
+};
 use sf_dictation::pass_a_deterministic;
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogEntry, CatalogSlot,
@@ -43,6 +48,20 @@ fn clean_dictation_pass_a(raw: String, custom_dictionary: HashMap<String, String
     pass_a_deterministic(&raw, &custom_dictionary)
 }
 
+#[tauri::command]
+fn get_default_routines() -> Vec<ScheduledRoutine> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    RoutineRegistry::default_seeded(now_ms).list().to_vec()
+}
+
+#[tauri::command]
+fn check_routine_safety(prompt: String, policy: RoutineSafetyPolicy) -> (bool, String) {
+    evaluate_routine_prompt_safety(&prompt, policy)
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -50,7 +69,9 @@ fn main() {
             get_model_catalog,
             recommend_models,
             check_capability,
-            clean_dictation_pass_a
+            clean_dictation_pass_a,
+            get_default_routines,
+            check_routine_safety
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

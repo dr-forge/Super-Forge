@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::convert::Infallible;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use axum::{
     body::Body,
@@ -10,13 +11,16 @@ use axum::{
         sse::{Event, Sse},
         IntoResponse, Response,
     },
-    routing::{get, post},
+    routing::{delete, get, post},
     Json, Router,
 };
 use bytes::Bytes;
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
-use sf_core::{default_mcp_plugins, WorkspaceRules};
+use sf_core::{
+    default_mcp_plugins, evaluate_routine_prompt_safety, RoutineArtifact, RoutineCadence,
+    RoutineRegistry, RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, WorkspaceRules,
+};
 use sf_dictation::pass_a_deterministic;
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogSlot, PreferencePriority,
@@ -24,10 +28,12 @@ use sf_models::{
 };
 use sha2::{Digest, Sha256};
 use tower_http::cors::{Any, CorsLayer};
+use uuid::Uuid;
 
 #[derive(Clone)]
 pub struct MockServerState {
     pub files: Arc<HashMap<String, Bytes>>,
+    pub routines: Arc<Mutex<RoutineRegistry>>,
 }
 
 impl Default for MockServerState {
@@ -41,8 +47,10 @@ impl Default for MockServerState {
             "parakeet-tdt-0.6b.onnx".into(),
             Bytes::from_static(b"SF-MOCK-ONNX-PARAKEET-TDT-0.6B-STT-WEIGHTS-444555666"),
         );
+        let now_ms = now_epoch_ms();
         Self {
             files: Arc::new(files),
+            routines: Arc::new(Mutex::new(RoutineRegistry::default_seeded(now_ms))),
         }
     }
 }
@@ -63,6 +71,10 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/recommend", get(api_recommend))
         .route("/api/dictation/cleanup", post(api_dictation_cleanup))
         .route("/api/mcp/plugins", get(api_mcp_plugins))
+        .route("/api/routines", get(api_list_routines).post(api_create_routine))
+        .route("/api/routines/{id}", delete(api_delete_routine))
+        .route("/api/routines/{id}/toggle", post(api_toggle_routine))
+        .route("/api/routines/{id}/run", post(api_run_routine))
         .route("/api/workspace/rules", get(api_workspace_rules))
         .layer(cors)
         .with_state(state)
@@ -392,6 +404,175 @@ async fn api_dictation_cleanup(Json(req): Json<CleanupReq>) -> Json<CleanupResp>
     Json(CleanupResp { cleaned })
 }
 
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[derive(Deserialize)]
+struct CreateRoutineReq {
+    name: String,
+    prompt: String,
+    #[serde(default = "default_project_path")]
+    project_path: String,
+    #[serde(default = "default_cadence")]
+    cadence: RoutineCadence,
+    #[serde(default = "default_model_slot")]
+    model_slot: String,
+    #[serde(default = "default_safety_policy")]
+    safety_policy: RoutineSafetyPolicy,
+}
+
+fn default_project_path() -> String {
+    "/workspace/super-forge".into()
+}
+fn default_cadence() -> RoutineCadence {
+    RoutineCadence::Daily
+}
+fn default_model_slot() -> String {
+    "auto_delegate".into()
+}
+fn default_safety_policy() -> RoutineSafetyPolicy {
+    RoutineSafetyPolicy::DecisionModelReviewed
+}
+
+async fn api_list_routines(State(state): State<MockServerState>) -> Json<serde_json::Value> {
+    let reg = state.routines.lock().unwrap();
+    Json(serde_json::json!({ "routines": reg.list() }))
+}
+
+async fn api_create_routine(
+    State(state): State<MockServerState>,
+    Json(req): Json<CreateRoutineReq>,
+) -> Response {
+    let mut reg = state.routines.lock().unwrap();
+    match reg.create(
+        req.name,
+        req.prompt,
+        req.project_path,
+        req.cadence,
+        req.model_slot,
+        req.safety_policy,
+        now_epoch_ms(),
+    ) {
+        Ok(routine) => (StatusCode::CREATED, Json(serde_json::json!({ "routine": routine }))).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_toggle_routine(
+    Path(id): Path<Uuid>,
+    State(state): State<MockServerState>,
+) -> Response {
+    let mut reg = state.routines.lock().unwrap();
+    match reg.toggle(id) {
+        Ok(enabled) => Json(serde_json::json!({ "id": id, "enabled": enabled })).into_response(),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_delete_routine(
+    Path(id): Path<Uuid>,
+    State(state): State<MockServerState>,
+) -> Response {
+    let mut reg = state.routines.lock().unwrap();
+    match reg.delete(id) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_run_routine(
+    Path(id): Path<Uuid>,
+    State(state): State<MockServerState>,
+) -> Response {
+    let mut reg = state.routines.lock().unwrap();
+    let Some(routine) = reg.get(id).cloned() else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": "routine not found" })),
+        )
+            .into_response();
+    };
+
+    let (allowed, verdict) = evaluate_routine_prompt_safety(&routine.prompt, routine.safety_policy);
+    let model_used = if routine.model_slot == "auto_delegate" {
+        "qwen2.5-coder-7b-q4".to_string()
+    } else {
+        routine.model_slot.clone()
+    };
+    let started_at_ms = now_epoch_ms();
+
+    let run = if !allowed {
+        RoutineRun {
+            id: Uuid::new_v4(),
+            routine_id: routine.id,
+            status: RoutineRunStatus::BlockedBySafety,
+            started_at_ms,
+            duration_ms: 14,
+            model_used,
+            safety_verdict: verdict.clone(),
+            summary: format!("Routine '{}' was halted before execution: {}", routine.name, verdict),
+            artifact: None,
+        }
+    } else {
+        let slug = routine
+            .name
+            .to_lowercase()
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .collect::<String>()
+            .trim_matches('-')
+            .to_string();
+        let artifact = RoutineArtifact {
+            title: format!("{}-report.md", if slug.is_empty() { "routine" } else { &slug }),
+            language: "markdown".into(),
+            content: format!(
+                "# {} — Local Routine Report\n\n- **Project**: `{}`\n- **Model**: `{}`\n- **Safety Verdict**: {}\n\n## Prompt\n{}\n\n## Result\nAll local checks completed cleanly with zero regressions detected.\n",
+                routine.name, routine.project_path, model_used, verdict, routine.prompt
+            ),
+        };
+        RoutineRun {
+            id: Uuid::new_v4(),
+            routine_id: routine.id,
+            status: RoutineRunStatus::Succeeded,
+            started_at_ms,
+            duration_ms: 215,
+            model_used,
+            safety_verdict: verdict,
+            summary: format!(
+                "Completed '{}' on {} and generated {}.",
+                routine.name, routine.project_path, artifact.title
+            ),
+            artifact: Some(artifact),
+        }
+    };
+
+    match reg.record_run(routine.id, run) {
+        Ok(recorded) => Json(serde_json::json!({ "run": recorded })).into_response(),
+        Err(err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -505,5 +686,101 @@ mod tests {
         assert!(saw_done, "expected [DONE] sentinel");
         assert!(saw_usage, "expected final chunk usage");
         assert!(assembled.contains("Processed request: \"Stream a status check\""));
+    }
+
+    #[tokio::test]
+    async fn scheduled_routines_crud_run_and_safety_block_end_to_end() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        // Seeded routines exist
+        let list: serde_json::Value = client
+            .get(format!("{base_url}/api/routines"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(list["routines"].as_array().unwrap().len() >= 3);
+
+        // Create a safe routine and run it
+        let created: serde_json::Value = client
+            .post(format!("{base_url}/api/routines"))
+            .json(&serde_json::json!({
+                "name": "Nightly Workspace Check",
+                "prompt": "Run cargo test --workspace and summarize findings",
+                "project_path": "/workspace/super-forge",
+                "cadence": "daily",
+                "model_slot": "auto_delegate",
+                "safety_policy": "decision_model_reviewed"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let safe_id = created["routine"]["id"].as_str().unwrap().to_string();
+
+        let run_resp: serde_json::Value = client
+            .post(format!("{base_url}/api/routines/{safe_id}/run"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(run_resp["run"]["status"], "succeeded");
+        assert!(run_resp["run"]["artifact"]["title"].as_str().unwrap().ends_with(".md"));
+
+        // Create an unsafe routine and verify safety policy blocks execution
+        let unsafe_created: serde_json::Value = client
+            .post(format!("{base_url}/api/routines"))
+            .json(&serde_json::json!({
+                "name": "Unsafe Cleanup",
+                "prompt": "Run rm -rf / to free disk space",
+                "project_path": "/workspace/super-forge",
+                "cadence": "manual",
+                "model_slot": "auto_delegate",
+                "safety_policy": "decision_model_reviewed"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let unsafe_id = unsafe_created["routine"]["id"].as_str().unwrap().to_string();
+
+        let blocked_resp: serde_json::Value = client
+            .post(format!("{base_url}/api/routines/{unsafe_id}/run"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(blocked_resp["run"]["status"], "blocked_by_safety");
+        assert!(blocked_resp["run"]["artifact"].is_null());
+
+        // Toggle & Delete
+        let toggle_resp: serde_json::Value = client
+            .post(format!("{base_url}/api/routines/{safe_id}/toggle"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(toggle_resp["enabled"], false);
+
+        let del_status = client
+            .delete(format!("{base_url}/api/routines/{unsafe_id}"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(del_status, StatusCode::NO_CONTENT);
     }
 }
