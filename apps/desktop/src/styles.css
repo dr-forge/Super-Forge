@@ -105,6 +105,14 @@ textarea {
   font-size: 14px;
 }
 
+.brand-name {
+  font-family: "Silkscreen", monospace;
+  font-size: 15px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  -webkit-font-smoothing: none;
+}
+
 .brand-emblem {
   display: inline-flex;
   color: var(--accent);
@@ -353,9 +361,11 @@ textarea {
 
 .hero-title {
   margin: 0;
-  font-size: 28px;
-  font-weight: 600;
-  letter-spacing: -0.025em;
+  font-family: "Silkscreen", monospace;
+  font-size: 32px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  -webkit-font-smoothing: none;
   color: var(--text-primary);
 }
 
