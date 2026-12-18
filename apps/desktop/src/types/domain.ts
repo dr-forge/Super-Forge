@@ -1,7 +1,16 @@
 export type ThemeMode = "dark" | "light";
 export type WorkspaceMode = "chat" | "code";
 export type ActiveView = "chat" | "projects" | "artifacts" | "scheduled" | "plugins";
-export type ReasoningEffort = "Fast" | "Balanced" | "Deep";
+export type ReasoningEffort = "low" | "medium" | "high" | "extra_high";
+export type ReasoningEffortSetting = "auto" | ReasoningEffort;
+
+export const REASONING_EFFORT_LABELS: Record<ReasoningEffortSetting, string> = {
+  auto: "Auto",
+  low: "Low",
+  medium: "Medium",
+  high: "High",
+  extra_high: "Extra High",
+};
 export type CatalogSlot = "chat" | "decision" | "stt" | "tts" | "multimodal";
 export type PreferencePriority = "balanced" | "speed" | "quality" | "low_memory";
 export type DictationStyle = "Polished" | "Casual" | "Formal" | "Verbatim";
@@ -84,6 +93,8 @@ export interface ChatMessageItem {
   content: string;
   modelUsed?: string;
   routedVia?: string;
+  reasoningEffort?: ReasoningEffort;
+  reasoningEffortAuto?: boolean;
   artifactCode?: string;
   artifactTitle?: string;
   streaming?: boolean;

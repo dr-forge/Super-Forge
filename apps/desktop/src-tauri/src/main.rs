@@ -6,8 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sf_core::{
     evaluate_routine_prompt_safety, CapabilityGate, FeatureKind, GatingDecision, ModelSlotsConfig,
-    RoutineRegistry, RoutineSafetyPolicy, ScheduledRoutine,
+    ReasoningEffort, ReasoningEffortSetting, RoutineRegistry, RoutineSafetyPolicy, ScheduledRoutine,
 };
+use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
 use sf_dictation::pass_a_deterministic;
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogEntry, CatalogSlot,
@@ -62,6 +63,11 @@ fn check_routine_safety(prompt: String, policy: RoutineSafetyPolicy) -> (bool, S
     evaluate_routine_prompt_safety(&prompt, policy)
 }
 
+#[tauri::command]
+fn resolve_reasoning_effort(prompt: String, setting: ReasoningEffortSetting) -> ReasoningEffort {
+    decide_reasoning_effort(&prompt, setting)
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -71,7 +77,8 @@ fn main() {
             check_capability,
             clean_dictation_pass_a,
             get_default_routines,
-            check_routine_safety
+            check_routine_safety,
+            resolve_reasoning_effort
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

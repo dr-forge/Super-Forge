@@ -3,7 +3,7 @@ import {
   DictationState,
   ModelRef,
   ProjectItem,
-  ReasoningEffort,
+  ReasoningEffortSetting,
 } from "../types/domain";
 
 export interface SlashCommandItem {
@@ -39,8 +39,8 @@ interface ComposerProps {
   selectedModelValue: string;
   onChangeModelValue: (val: string) => void;
   availableModels: ModelRef[];
-  reasoningEffort: ReasoningEffort;
-  onChangeReasoningEffort: (effort: ReasoningEffort) => void;
+  reasoningEffort: ReasoningEffortSetting;
+  onChangeReasoningEffort: (effort: ReasoningEffortSetting) => void;
   projects: ProjectItem[];
   activeProjectId: string;
   onChangeProject: (projectId: string) => void;
@@ -91,12 +91,6 @@ export function Composer({
         onSubmit();
       }
     }
-  };
-
-  const nextEffort = (): ReasoningEffort => {
-    if (reasoningEffort === "Fast") return "Balanced";
-    if (reasoningEffort === "Balanced") return "Deep";
-    return "Fast";
   };
 
   return (
@@ -274,15 +268,20 @@ export function Composer({
             ))}
           </select>
 
-          <button
-            type="button"
-            className="effort-pill"
-            onClick={() => onChangeReasoningEffort(nextEffort())}
-            title="Cycle reasoning effort"
-            data-testid="effort-pill"
+          <select
+            className="effort-select"
+            aria-label="Reasoning effort"
+            value={reasoningEffort}
+            onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffortSetting)}
+            title="Reasoning effort level"
+            data-testid="effort-selector"
           >
-            {reasoningEffort}
-          </button>
+            <option value="auto">Effort: Auto</option>
+            <option value="low">Low</option>
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="extra_high">Extra High</option>
+          </select>
 
           {selectedModelValue === "auto_delegate" && (
             <span className="auto-badge" data-testid="auto-badge">

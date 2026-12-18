@@ -1,5 +1,59 @@
 use serde::{Deserialize, Serialize};
 
+/// Four-level reasoning effort tier (Low -> ExtraHigh).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffort {
+    Low,
+    Medium,
+    High,
+    ExtraHigh,
+}
+
+impl ReasoningEffort {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::ExtraHigh => "extra_high",
+        }
+    }
+
+    pub fn display_label(&self) -> &'static str {
+        match self {
+            Self::Low => "Low",
+            Self::Medium => "Medium",
+            Self::High => "High",
+            Self::ExtraHigh => "Extra High",
+        }
+    }
+}
+
+/// User-selected reasoning effort preference: explicit tier or Auto-Delegate routing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReasoningEffortSetting {
+    #[default]
+    Auto,
+    Low,
+    Medium,
+    High,
+    ExtraHigh,
+}
+
+impl ReasoningEffortSetting {
+    pub fn explicit(&self) -> Option<ReasoningEffort> {
+        match self {
+            Self::Auto => None,
+            Self::Low => Some(ReasoningEffort::Low),
+            Self::Medium => Some(ReasoningEffort::Medium),
+            Self::High => Some(ReasoningEffort::High),
+            Self::ExtraHigh => Some(ReasoningEffort::ExtraHigh),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProviderKind {
@@ -166,5 +220,21 @@ mod tests {
         let json = serde_json::to_string(&cfg).expect("serialize");
         let parsed: ModelSlotsConfig = serde_json::from_str(&json).expect("deserialize");
         assert_eq!(cfg, parsed);
+    }
+
+    #[test]
+    fn reasoning_effort_serializes_and_resolves_explicit_override() {
+        assert_eq!(
+            serde_json::to_string(&ReasoningEffort::ExtraHigh).unwrap(),
+            "\"extra_high\""
+        );
+        let parsed: ReasoningEffort = serde_json::from_str("\"high\"").unwrap();
+        assert_eq!(parsed, ReasoningEffort::High);
+        assert_eq!(parsed.display_label(), "High");
+        assert_eq!(ReasoningEffortSetting::Auto.explicit(), None);
+        assert_eq!(
+            ReasoningEffortSetting::ExtraHigh.explicit(),
+            Some(ReasoningEffort::ExtraHigh)
+        );
     }
 }

@@ -199,4 +199,48 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
       fullPage: false,
     });
   });
+
+  test("6. 4-level Reasoning Effort routing, /branch note regression fix & Chat/Code header toggle", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    // Explicit Extra High reasoning effort override
+    const effortSelector = page.getByTestId("effort-selector");
+    await expect(effortSelector).toBeVisible();
+    await effortSelector.selectOption("extra_high");
+
+    await page.getByTestId("prompt-input").fill("hi");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant").first()).toContainText(
+      "Processed request",
+      { timeout: 5000 }
+    );
+    await expect(page.getByTestId("message-effort-tag").first()).toHaveText("Extra High");
+
+    // Switch to Auto effort with a complex architecture prompt -> Auto · Extra High
+    await page.getByTestId("effort-selector").selectOption("auto");
+    await page
+      .getByTestId("prompt-input")
+      .fill("Perform a full security audit and architecture refactor");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-effort-tag").nth(1)).toHaveText("Auto · Extra High", {
+      timeout: 5000,
+    });
+
+    // Research tweak: active chat header keeps project scope visible and toggles Chat <-> Code in place
+    await expect(page.getByTestId("chat-project-pill")).toContainText("super-forge");
+    const modeToggle = page.getByTestId("chat-mode-toggle");
+    await expect(modeToggle).toHaveText("Chat");
+    await modeToggle.click();
+    await expect(modeToggle).toHaveText("Code");
+
+    // Regression test for /branch bugfix: system note must land on the newly forked branch
+    await page.getByTestId("prompt-input").fill("/branch");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant").last()).toContainText(
+      "Branched conversation onto branch-"
+    );
+  });
 });

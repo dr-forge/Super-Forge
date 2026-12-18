@@ -3,6 +3,8 @@ import {
   HardwareProfile,
   McpPluginItem,
   PreferencePriority,
+  ReasoningEffort,
+  ReasoningEffortSetting,
   Recommendation,
   RoutineCadence,
   RoutineRun,
@@ -108,19 +110,26 @@ export async function routeTaskViaDecisionModel(
   decisionModelId: string,
   prompt: string,
   availableModels: string[],
+  reasoningEffort: ReasoningEffortSetting = "auto",
   signal?: AbortSignal
-): Promise<{ target_model: string; slot: string; rationale: string }> {
+): Promise<{
+  target_model: string;
+  slot: string;
+  reasoning_effort?: ReasoningEffort;
+  rationale: string;
+}> {
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     signal,
     body: JSON.stringify({
       model: decisionModelId,
+      reasoning_effort: reasoningEffort,
       messages: [
         {
           role: "system",
           content:
-            'ROUTE_TASK: Return strict JSON {"target_model": string, "slot": string, "rationale": string}',
+            'ROUTE_TASK: Return strict JSON {"target_model": string, "slot": string, "reasoning_effort": "low"|"medium"|"high"|"extra_high", "rationale": string}',
         },
         {
           role: "user",
@@ -137,7 +146,12 @@ export async function routeTaskViaDecisionModel(
 
 function processSseLine(
   rawLine: string,
-  state: { assembled: string; model: string; totalTokens: number },
+  state: {
+    assembled: string;
+    model: string;
+    totalTokens: number;
+    reasoningEffort?: ReasoningEffort;
+  },
   onToken: (delta: string) => void
 ) {
   const line = rawLine.trim();
@@ -147,6 +161,9 @@ function processSseLine(
   try {
     const parsed = JSON.parse(payload);
     if (parsed.model) state.model = parsed.model;
+    if (parsed.reasoning_effort) {
+      state.reasoningEffort = parsed.reasoning_effort as ReasoningEffort;
+    }
     const delta = parsed?.choices?.[0]?.delta?.content;
     if (typeof delta === "string" && delta.length > 0) {
       state.assembled += delta;
@@ -164,8 +181,14 @@ export async function streamChatCompletion(
   modelId: string,
   prompt: string,
   onToken: (delta: string) => void,
+  reasoningEffort: ReasoningEffortSetting = "auto",
   signal?: AbortSignal
-): Promise<{ content: string; model: string; totalTokens: number }> {
+): Promise<{
+  content: string;
+  model: string;
+  totalTokens: number;
+  reasoningEffort?: ReasoningEffort;
+}> {
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -173,6 +196,7 @@ export async function streamChatCompletion(
     body: JSON.stringify({
       model: modelId,
       stream: true,
+      reasoning_effort: reasoningEffort,
       messages: [{ role: "user", content: prompt }],
     }),
   });
@@ -186,13 +210,19 @@ export async function streamChatCompletion(
       content,
       model: data?.model ?? modelId,
       totalTokens: data?.usage?.total_tokens ?? 32,
+      reasoningEffort: data?.reasoning_effort as ReasoningEffort | undefined,
     };
   }
 
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  const state = { assembled: "", model: modelId, totalTokens: 0 };
+  const state: {
+    assembled: string;
+    model: string;
+    totalTokens: number;
+    reasoningEffort?: ReasoningEffort;
+  } = { assembled: "", model: modelId, totalTokens: 0 };
 
   try {
     while (true) {
@@ -223,6 +253,7 @@ export async function streamChatCompletion(
     model: state.model,
     totalTokens:
       state.totalTokens || Math.max(24, state.assembled.split(/\s+/).length + 24),
+    reasoningEffort: state.reasoningEffort,
   };
 }
 

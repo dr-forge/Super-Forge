@@ -44,3 +44,22 @@
 - Lives cleanly under the **Scheduled** nav item in the left sidebar — zero clutter on the home screen.
 - Lets users create, toggle (active/paused), delete, and **Run Now** autonomous local routines scoped to a Project/workspace, cadence (`Manual`, `Hourly`, `Daily`, `Weekly`, `On Repo Change`), and model slot (`Auto-Delegate` or explicit model).
 - Every run passes through `sf-decision`'s deterministic + Decision Model safety review, logs a structured `RoutineRun` audit record (status, routed model, safety verdict, duration, summary), and optionally outputs a live **Artifact** that opens directly in the Artifact Canvas and appears in Recent Artifacts.
+
+---
+
+## 4. Hourly Pass Research Updates — Dec 18, 2026 (3:00 PM PST)
+
+1. **Adjustable Reasoning Effort Levels (Google Antigravity, Dec 18, 2026)**
+   - Antigravity's Gemini Helium rollout introduced four thinking levels (`Low`, `Medium`, `High`, `Extra High`) so developers can trade off latency/token cost against deep repository-wide reasoning without switching models.
+   - Source: [Gemini Helium in Google Antigravity](https://antigravity.google/blog/gemini-helium-in-google-antigravity/)
+   - **Super Forge response**: Shipped end-to-end 4-level `ReasoningEffort` (`low`, `medium`, `high`, `extra_high`) plus `Auto` effort routing across `sf-core`, `sf-decision`, `sf-mock-server`, Tauri, and the desktop Composer effort pill selector.
+
+2. **Unified Chat-to-Tools Escalation without Mode Fragmentation (Claude AI / r/ClaudeAI, Oct 2026)**
+   - After Cowork was merged into main Chat, the majority of users preferred starting a lightweight conversation and escalating seamlessly to tools/code without switching into a separate mode, while power users emphasized keeping project-scoped workspaces intact.
+   - Source: [r/ClaudeAI — Is anyone here mourning the loss of "Cowork"](https://www.reddit.com/r/ClaudeAI/comments/1xk5s7w/is_anyone_here_mourning_the_loss_of_cowork/)
+   - **Super Forge response**: Refined the active chat header to keep the active project workspace pill visible and let users toggle `Chat ↔ Code` in place without leaving the conversation or losing project scope, while syncing below-composer project changes to the active session.
+
+3. **Preserving Everyday Desktop Ergonomics & Transparent Usage (ChatGPT Desktop / ZDNET, Jul 2026)**
+   - Users pushed back when ChatGPT Desktop stripped everyday desktop conveniences while merging Codex/Work and sharing opaque usage limits across modes.
+   - Source: [ZDNET — I loved ChatGPT Desktop until OpenAI gutted it to make room for Codex and Work](https://www.zdnet.com/article/openai-gutted-chatgpt-desktop-app-for-codex-work)
+   - **Super Forge response**: Preserved the calm low-glare desktop ergonomics, bottom-left gear Settings icon, and per-reply transparent telemetry (model used, routed reasoning effort tier, and visible token counter).
