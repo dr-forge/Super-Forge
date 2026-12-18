@@ -1,47 +1,84 @@
-import React from "react";
-import { ChatSessionItem } from "../types/domain";
+import { useState } from "react";
+import { ActiveView, ChatSessionItem, ProjectItem, WorkspaceMode } from "../types/domain";
 
 interface ChatSidebarProps {
-  sessions: ChatSessionItem[];
-  activeSessionId: string;
   collapsed: boolean;
   onToggleCollapse: () => void;
-  onSelectSession: (id: string) => void;
+  workspaceMode: WorkspaceMode;
+  onChangeWorkspaceMode: (mode: WorkspaceMode) => void;
+  activeView: ActiveView;
+  onSelectView: (view: ActiveView) => void;
+  sessions: ChatSessionItem[];
+  projects: ProjectItem[];
+  activeSessionId: string;
+  activeProjectId: string;
+  routineCount: number;
+  artifactCount: number;
   onNewChat: () => void;
+  onSelectSession: (id: string) => void;
+  onTogglePinSession: (id: string) => void;
   onDeleteSession: (id: string) => void;
+  onSelectProject: (id: string) => void;
+  onOpenSearch: () => void;
   onOpenSettings: () => void;
 }
 
-export const ChatSidebar: React.FC<ChatSidebarProps> = ({
-  sessions,
-  activeSessionId,
+function GearIcon() {
+  return (
+    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="3" />
+      <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+    </svg>
+  );
+}
+
+export function ChatSidebar({
   collapsed,
   onToggleCollapse,
-  onSelectSession,
+  workspaceMode,
+  onChangeWorkspaceMode,
+  activeView,
+  onSelectView,
+  sessions,
+  projects,
+  activeSessionId,
+  activeProjectId,
+  routineCount,
+  artifactCount,
   onNewChat,
+  onSelectSession,
+  onTogglePinSession,
   onDeleteSession,
+  onSelectProject,
+  onOpenSearch,
   onOpenSettings,
-}) => {
+}: ChatSidebarProps) {
+  const [pinnedOpen, setPinnedOpen] = useState(true);
+  const [recentsOpen, setRecentsOpen] = useState(true);
+
+  const pinnedProjects = projects.filter((p) => p.pinned);
+  const pinnedSessions = sessions.filter((s) => s.pinned);
+  const recentSessions = sessions.filter((s) => !s.pinned);
+
   if (collapsed) {
     return (
-      <div className="sidebar-collapsed-controls" data-testid="sidebar-collapsed">
+      <div className="sidebar-collapsed-controls">
         <button
           type="button"
-          className="icon-rail-btn"
+          className="corner-icon-btn"
           onClick={onToggleCollapse}
           aria-label="Expand sidebar"
           title="Expand sidebar"
           data-testid="expand-sidebar-btn"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <rect x="2" y="2.5" width="12" height="11" rx="2" />
-            <line x1="6" y1="2.5" x2="6" y2="13.5" />
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="9" y1="4" x2="9" y2="20" />
           </svg>
         </button>
-
         <button
           type="button"
-          className="icon-rail-btn corner-settings-collapsed"
+          className="corner-icon-btn corner-gear-floating"
           onClick={onOpenSettings}
           aria-label="Settings"
           title="Settings"
@@ -54,110 +91,260 @@ export const ChatSidebar: React.FC<ChatSidebarProps> = ({
   }
 
   return (
-    <aside className="chat-sidebar" data-testid="chat-sidebar" aria-label="Chats">
-      <div className="sidebar-top">
-        <div className="sidebar-brand">
-          <span className="brand-emblem" aria-hidden="true">
-            <svg width="18" height="18" viewBox="0 0 20 20" fill="none">
-              <rect x="2.5" y="2.5" width="15" height="15" rx="4" stroke="currentColor" strokeWidth="1.6" />
-              <path d="M6.5 11.5L10 6.5L13.5 11.5H10.8L10 13.5L9.2 11.5H6.5Z" fill="currentColor" />
-            </svg>
-          </span>
-          <span className="brand-name">Super Forge</span>
-        </div>
-
+    <aside className="chat-sidebar" data-testid="chat-sidebar">
+      {/* Top Row: Collapse left, Chat/Code segmented toggle right */}
+      <div className="sidebar-top-row">
         <button
           type="button"
-          className="icon-btn"
+          className="sidebar-icon-btn"
           onClick={onToggleCollapse}
           aria-label="Collapse sidebar"
           title="Collapse sidebar"
           data-testid="collapse-sidebar-btn"
         >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-            <rect x="2" y="2.5" width="12" height="11" rx="2" />
-            <line x1="6" y1="2.5" x2="6" y2="13.5" />
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8">
+            <rect x="3" y="4" width="18" height="16" rx="2" />
+            <line x1="9" y1="4" x2="9" y2="20" />
           </svg>
         </button>
+
+        <div className="mode-pill" role="group" aria-label="Workspace mode" data-testid="mode-toggle">
+          <button
+            type="button"
+            className={`mode-pill-btn ${workspaceMode === "chat" ? "active" : ""}`}
+            onClick={() => onChangeWorkspaceMode("chat")}
+            aria-label="Chat mode"
+            title="Chat mode"
+            data-testid="mode-chat-btn"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
+          </button>
+          <button
+            type="button"
+            className={`mode-pill-btn ${workspaceMode === "code" ? "active" : ""}`}
+            onClick={() => onChangeWorkspaceMode("code")}
+            aria-label="Code mode"
+            title="Code mode"
+            data-testid="mode-code-btn"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <polyline points="16 18 22 12 16 6" />
+              <polyline points="8 6 2 12 8 18" />
+            </svg>
+          </button>
+        </div>
       </div>
 
-      <div className="sidebar-new-chat-wrap">
+      {/* Primary + New button */}
+      <div className="sidebar-new-wrap">
         <button
           type="button"
           className="new-chat-btn"
           onClick={onNewChat}
           data-testid="new-chat-btn"
         >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.7">
-            <line x1="8" y1="3" x2="8" y2="13" />
-            <line x1="3" y1="8" x2="13" y2="8" />
-          </svg>
-          <span>New chat</span>
+          <span className="plus-glyph">+</span>
+          <span>New</span>
         </button>
       </div>
 
-      <div className="sidebar-section-label">Chats</div>
+      {/* Primary Navigation */}
+      <nav className="sidebar-nav" aria-label="Workspace sections">
+        <button
+          type="button"
+          className="sidebar-nav-item"
+          onClick={onOpenSearch}
+          data-testid="nav-search"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+            <circle cx="11" cy="11" r="7" />
+            <line x1="21" y1="21" x2="16.65" y2="16.65" />
+          </svg>
+          <span>Search</span>
+        </button>
 
-      <nav className="chat-list" data-testid="chat-list">
-        {sessions.map((session) => {
-          const isActive = session.id === activeSessionId;
-          return (
-            <div
-              key={session.id}
-              className={`chat-row ${isActive ? "active" : ""}`}
-              data-testid={`chat-row-${session.id}`}
-            >
-              <button
-                type="button"
-                className="chat-row-btn"
-                onClick={() => onSelectSession(session.id)}
-              >
-                <span className="chat-row-title">{session.title}</span>
-                <span className="chat-row-meta">
-                  {session.branchName !== "main" && (
-                    <span className="chat-branch-pill">{session.branchName}</span>
-                  )}
-                  <span className="chat-row-time">{session.updatedAt}</span>
-                </span>
-              </button>
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === "projects" ? "active" : ""}`}
+          onClick={() => onSelectView("projects")}
+          data-testid="nav-projects"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+            <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
+          </svg>
+          <span>Projects</span>
+        </button>
 
-              {sessions.length > 1 && (
-                <button
-                  type="button"
-                  className="chat-delete-btn"
-                  aria-label={`Delete ${session.title}`}
-                  title="Delete chat"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onDeleteSession(session.id);
-                  }}
-                >
-                  ×
-                </button>
-              )}
-            </div>
-          );
-        })}
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === "artifacts" ? "active" : ""}`}
+          onClick={() => onSelectView("artifacts")}
+          data-testid="nav-artifacts"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+            <rect x="3" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="3" width="7" height="7" rx="1" />
+            <rect x="14" y="14" width="7" height="7" rx="1" />
+            <rect x="3" y="14" width="7" height="7" rx="1" />
+          </svg>
+          <span>Artifacts</span>
+          {artifactCount > 0 && <span className="nav-count">{artifactCount}</span>}
+        </button>
+
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === "scheduled" ? "active" : ""}`}
+          onClick={() => onSelectView("scheduled")}
+          data-testid="nav-scheduled"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+            <circle cx="12" cy="12" r="9" />
+            <polyline points="12 7 12 12 15 14" />
+          </svg>
+          <span>Scheduled</span>
+          {routineCount > 0 && <span className="nav-count">{routineCount}</span>}
+        </button>
+
+        <button
+          type="button"
+          className={`sidebar-nav-item ${activeView === "plugins" ? "active" : ""}`}
+          onClick={() => onSelectView("plugins")}
+          data-testid="nav-plugins"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+            <path d="M12 2v6M8 4v4M16 4v4M6 8h12v4a6 6 0 0 1-12 0V8zM12 18v4" />
+          </svg>
+          <span>Plugins</span>
+        </button>
       </nav>
 
+      {/* Scrollable Pinned + Recents */}
+      <div className="sidebar-scroll">
+        <div className="sidebar-group">
+          <button
+            type="button"
+            className="sidebar-group-toggle"
+            onClick={() => setPinnedOpen((v) => !v)}
+            data-testid="pinned-section-toggle"
+          >
+            <span>Pinned</span>
+            <span className="chevron">{pinnedOpen ? "⌄" : "›"}</span>
+          </button>
+          {pinnedOpen && (
+            <div className="sidebar-group-list" data-testid="pinned-list">
+              {pinnedProjects.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  className={`sidebar-list-item ${activeProjectId === p.id && activeView === "projects" ? "active" : ""}`}
+                  onClick={() => onSelectProject(p.id)}
+                >
+                  <span className="item-icon">▤</span>
+                  <span className="item-title">{p.name}</span>
+                </button>
+              ))}
+              {pinnedSessions.map((s) => (
+                <div
+                  key={s.id}
+                  className={`chat-list-item ${activeView === "chat" && s.id === activeSessionId ? "active" : ""}`}
+                  data-testid={`chat-item-${s.id}`}
+                >
+                  <button
+                    type="button"
+                    className="chat-list-select"
+                    onClick={() => onSelectSession(s.id)}
+                  >
+                    <span className="chat-list-title">{s.title}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-list-action"
+                    onClick={() => onTogglePinSession(s.id)}
+                    title="Unpin"
+                    aria-label={`Unpin ${s.title}`}
+                  >
+                    ★
+                  </button>
+                </div>
+              ))}
+              {pinnedProjects.length === 0 && pinnedSessions.length === 0 && (
+                <div className="sidebar-empty-hint">Pin a chat or project</div>
+              )}
+            </div>
+          )}
+        </div>
+
+        <div className="sidebar-group">
+          <button
+            type="button"
+            className="sidebar-group-toggle"
+            onClick={() => setRecentsOpen((v) => !v)}
+            data-testid="recents-section-toggle"
+          >
+            <span>Recents</span>
+            <span className="chevron">{recentsOpen ? "⌄" : "›"}</span>
+          </button>
+          {recentsOpen && (
+            <div className="sidebar-group-list" data-testid="chat-list">
+              {recentSessions.map((s) => (
+                <div
+                  key={s.id}
+                  className={`chat-list-item ${activeView === "chat" && s.id === activeSessionId ? "active" : ""}`}
+                  data-testid={`chat-item-${s.id}`}
+                >
+                  <button
+                    type="button"
+                    className="chat-list-select"
+                    onClick={() => onSelectSession(s.id)}
+                  >
+                    <span className="chat-list-title">{s.title}</span>
+                    {s.branchName !== "main" && (
+                      <span className="chat-branch-pill">{s.branchName}</span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    className="chat-list-action"
+                    onClick={() => onTogglePinSession(s.id)}
+                    title="Pin chat"
+                    aria-label={`Pin ${s.title}`}
+                  >
+                    ☆
+                  </button>
+                  {sessions.length > 1 && (
+                    <button
+                      type="button"
+                      className="chat-list-action"
+                      onClick={() => onDeleteSession(s.id)}
+                      aria-label={`Delete ${s.title}`}
+                      title="Delete chat"
+                    >
+                      ×
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom-left corner: Gear-only Settings icon */}
       <div className="sidebar-footer">
         <button
           type="button"
-          className="settings-corner-btn"
+          className="settings-gear-btn"
           onClick={onOpenSettings}
+          aria-label="Settings"
+          title="Settings"
           data-testid="settings-btn"
         >
           <GearIcon />
-          <span>Settings</span>
         </button>
+        <span className="sidebar-brand-mark">SUPER FORGE</span>
       </div>
     </aside>
   );
-};
-
-const GearIcon: React.FC = () => (
-  <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.45">
-    <circle cx="8" cy="8" r="2.3" />
-    <path d="M8 1.8V3.2M8 12.8V14.2M1.8 8H3.2M12.8 8H14.2M3.6 3.6L4.6 4.6M11.4 11.4L12.4 12.4M12.4 3.6L11.4 4.6M4.6 11.4L3.6 12.4" />
-  </svg>
-);
+}

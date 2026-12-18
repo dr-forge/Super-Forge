@@ -1,176 +1,198 @@
-import path from "node:path";
 import { expect, test } from "@playwright/test";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
-const SCREENSHOT_DIR = path.resolve(process.cwd(), "../../docs/screenshots");
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const SCREENSHOT_DIR = path.resolve(__dirname, "../../../docs/screenshots");
 
-test.describe("Super Forge Redesigned Desktop UI", () => {
-  test("1. Claude-style left chat sidebar, collapse toggle, and single corner Settings button", async ({
+test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
+  test("1. Claude ergonomic home layout, gear Settings icon, 16-bit header, and Recent Artifacts", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1280, height: 820 });
+    await page.setViewportSize({ width: 1366, height: 840 });
     await page.goto("/");
 
-    // Default theme is dark
+    // Default dark theme & 16-bit Silkscreen header
     await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "dark");
+    await expect(page.getByRole("heading", { name: "SUPER FORGE" })).toBeVisible();
+    const headerFont = await page
+      .getByRole("heading", { name: "SUPER FORGE" })
+      .evaluate((el) => getComputedStyle(el).fontFamily);
+    expect(headerFont.toLowerCase()).toContain("silkscreen");
 
-    // Clean original home screen (no OpenCode clutter)
-    await expect(page.getByTestId("empty-home")).toBeVisible();
-    await expect(page.getByRole("heading", { name: "Super Forge" })).toBeVisible();
-    await expect(page.locator("body")).not.toContainText("tab agents");
-    await expect(page.locator("body")).not.toContainText("ctrl+p commands");
-
-    // Left chat sidebar is visible by default with New chat + Settings in corner
-    await expect(page.getByTestId("chat-sidebar")).toBeVisible();
+    // Sidebar Claude-layout structure: mode toggle, + New, nav items, Pinned, Recents
+    await expect(page.getByTestId("mode-toggle")).toBeVisible();
     await expect(page.getByTestId("new-chat-btn")).toBeVisible();
-    await expect(page.getByTestId("settings-btn")).toBeVisible();
+    await expect(page.getByTestId("nav-search")).toBeVisible();
+    await expect(page.getByTestId("nav-projects")).toBeVisible();
+    await expect(page.getByTestId("nav-artifacts")).toBeVisible();
+    await expect(page.getByTestId("nav-scheduled")).toBeVisible();
+    await expect(page.getByTestId("nav-plugins")).toBeVisible();
+    await expect(page.getByTestId("pinned-list")).toBeVisible();
+    await expect(page.getByTestId("chat-list")).toBeVisible();
 
-    // Capture clean Dark Mode home screenshot
+    // Bottom-left gear-only Settings button (no bulky text label)
+    const settingsBtn = page.getByTestId("settings-btn");
+    await expect(settingsBtn).toBeVisible();
+    await expect(settingsBtn).toHaveAttribute("aria-label", "Settings");
+    expect((await settingsBtn.textContent())?.trim()).toBe("");
+
+    // Composer + below-composer Project & Model Switcher row + Recent Artifacts strip
+    await expect(page.getByTestId("attach-context-btn")).toBeVisible();
+    await expect(page.getByTestId("project-selector")).toBeVisible();
+    await expect(page.getByTestId("model-switcher")).toBeVisible();
+    await expect(page.getByTestId("auto-badge")).toBeVisible();
+    await expect(page.getByTestId("recent-artifacts")).toBeVisible();
+
+    // Capture fresh Dark Home screenshot
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, "home-dark.png"),
       fullPage: false,
     });
 
-    // Create a second chat and switch between chats
-    const initialRows = await page.getByTestId("chat-list").locator(".chat-row").count();
-    await page.getByTestId("new-chat-btn").click();
-    await expect(page.getByTestId("chat-list").locator(".chat-row")).toHaveCount(initialRows + 1);
+    // Attach @file context chip via + button
+    await page.getByTestId("attach-context-btn").click();
+    await page.getByTestId("attach-popover").getByRole("button").first().click();
+    await expect(page.getByTestId("attached-chips")).toBeVisible();
 
-    // Collapse sidebar and verify expand + corner Settings remain accessible
+    // Clicking a Recent Artifact card opens it directly into Artifact Canvas
+    await page.getByTestId("recent-artifacts").locator(".artifact-card").first().click();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await page.getByTestId("artifact-canvas").getByRole("button", { name: /Close/i }).click();
+
+    // Collapsing sidebar keeps bottom-left gear Settings icon reachable
     await page.getByTestId("collapse-sidebar-btn").click();
-    await expect(page.getByTestId("sidebar-collapsed")).toBeVisible();
+    await expect(page.getByTestId("expand-sidebar-btn")).toBeVisible();
     await expect(page.getByTestId("settings-btn")).toBeVisible();
-
     await page.getByTestId("expand-sidebar-btn").click();
-    await expect(page.getByTestId("chat-sidebar")).toBeVisible();
   });
 
-  test("2. Inline Model Switcher in composer switches between Auto-Delegate and direct models", async ({
+  test("2. Polite capability gating, Settings -> Models activation, and Dictation HUD", async ({
     page,
   }) => {
     await page.goto("/");
 
-    const switcher = page.getByTestId("model-switcher");
-    await expect(switcher).toBeVisible();
-    await expect(switcher).toHaveValue("auto_delegate");
-
-    await switcher.selectOption("qwen2.5-coder-7b-q4");
-    await expect(switcher).toHaveValue("qwen2.5-coder-7b-q4");
-
-    await switcher.selectOption("auto_delegate");
-    await expect(switcher).toHaveValue("auto_delegate");
-  });
-
-  test("3. Corner Settings -> Appearance toggles Dark Mode and Light Mode", async ({ page }) => {
-    await page.goto("/");
-    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "dark");
-
-    await page.getByTestId("settings-btn").click();
-    await expect(page.getByTestId("settings-modal")).toBeVisible();
-
-    await page.getByTestId("settings-tab-appearance").click();
-    await expect(page.getByTestId("settings-panel-appearance")).toBeVisible();
-
-    await page.getByTestId("theme-light-btn").click();
-    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "light");
-
-    await page.getByTestId("theme-dark-btn").click();
-    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "dark");
-
-    await page.getByTestId("close-settings-btn").click();
-    await expect(page.getByTestId("settings-modal")).toBeHidden();
-  });
-
-  test("4. Polite capability gating directs to Settings -> Models and unlocks Mic & Live", async ({
-    page,
-  }) => {
-    await page.goto("/");
-
-    // Clicking Mic when STT is inactive shows polite gating banner
+    // Voice dictation gated when STT slot is empty
     await page.getByTestId("mic-btn").click();
-    await expect(page.getByTestId("gating-banner")).toBeVisible();
-    await expect(page.getByTestId("gating-banner")).toContainText("Settings → Models");
+    await expect(page.getByTestId("gating-banner")).toContainText("Voice Dictation is inactive");
 
-    // Jump directly to Settings -> Models from gating banner
+    // Open Settings via gating button and activate recommended STT model
     await page.getByTestId("gating-open-settings-btn").click();
     await expect(page.getByTestId("settings-modal")).toBeVisible();
-    await expect(page.getByTestId("rec-slot-select")).toHaveValue("stt");
-    await expect(page.getByTestId("recommendations-list")).not.toContainText("Loading");
-
-    // Activate recommended STT model
-    await page.getByTestId("recommendations-list").getByRole("button", { name: "Activate" }).first().click();
-    await expect(page.getByTestId("slot-card-stt")).not.toContainText("Inactive");
-
-    // Also activate Multimodal model
-    await page.getByTestId("rec-slot-select").selectOption("multimodal");
-    await expect(page.getByTestId("recommendations-list").getByRole("button", { name: "Activate" }).first()).toBeVisible();
-    await page.getByTestId("recommendations-list").getByRole("button", { name: "Activate" }).first().click();
-    await expect(page.getByTestId("slot-card-multimodal")).not.toContainText("Inactive");
-
+    await expect(page.getByTestId("recommendations-list").locator("button", { hasText: /Activate/i }).first()).toBeVisible();
+    await page.getByTestId("recommendations-list").locator("button", { hasText: /Activate/i }).first().click();
     await page.getByTestId("close-settings-btn").click();
 
-    // Now Mic triggers the Dictation HUD pill and injects Pass A cleaned text
+    // Trigger dictation HUD and verify Pass A cleaned text is injected
     await page.getByTestId("mic-btn").click();
     await expect(page.getByTestId("dictation-hud")).toBeVisible();
-    await expect(page.getByTestId("prompt-input")).toHaveValue(/Super Forge/, { timeout: 5000 });
-
-    // Live button activates Live multimodal banner
-    await page.getByTestId("live-btn").click();
-    await expect(page.getByTestId("live-session-banner")).toBeVisible();
+    await expect(page.getByTestId("prompt-input")).toHaveValue(/Super Forge/i, { timeout: 5000 });
   });
 
-  test("5. SSE streaming chat, Artifact Canvas, slash commands, Settings Rules/MCP/Dictation, and Light Mode workspace screenshot", async ({
+  test("3. Chat streaming, Artifact Canvas, /branch, and localStorage persistence across reload", async ({
     page,
   }) => {
-    await page.setViewportSize({ width: 1280, height: 820 });
     await page.goto("/");
 
-    // Send a coding prompt that triggers SSE streaming + code block artifact
-    await page.getByTestId("prompt-input").fill("Create a StatusCard artifact component");
+    await page.getByTestId("prompt-input").fill("Generate an artifact status card");
     await page.getByTestId("send-btn").click();
 
-    await expect(page.getByTestId("message-user")).toHaveCount(1);
     await expect(page.getByTestId("message-assistant")).toHaveCount(1);
-    await expect(page.getByTestId("artifact-canvas")).toBeVisible({ timeout: 8000 });
+    await expect(page.getByTestId("message-assistant").first()).toContainText("StatusCard", {
+      timeout: 5000,
+    });
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
 
-    // Slash commands: /checkpoint, /branch, /rewind
-    await page.getByTestId("prompt-input").fill("/checkpoint");
-    await page.getByTestId("send-btn").click();
-    await expect(page.getByTestId("messages-list")).toContainText("Saved Checkpoint #1");
-
-    await page.getByTestId("prompt-input").fill("/rewind");
-    await page.getByTestId("send-btn").click();
-    await expect(page.getByTestId("message-assistant")).toHaveCount(1);
-
+    // Branch chat via /branch
     await page.getByTestId("prompt-input").fill("/branch");
     await page.getByTestId("send-btn").click();
     await expect(page.getByTestId("chat-list")).toContainText("branch-");
 
-    // Verify Settings -> Rules, MCP Plugins, and Dictation tabs
+    // Reload page and confirm chat history persisted cleanly via localStorage
+    await page.reload();
+    await expect(page.getByTestId("chat-list")).toContainText("branch-");
+    await expect(page.getByTestId("message-assistant").first()).toContainText("StatusCard");
+  });
+
+  test("4. Flagship Feature: Local Scheduled Routines CRUD, Run Now, Artifact report, and safety block", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByTestId("nav-scheduled").click();
+    await expect(page.getByTestId("scheduled-view")).toBeVisible();
+
+    // Seeded routines loaded from backend
+    await expect(page.getByTestId("routine-list")).toContainText("Workspace Health & Test Audit");
+
+    // Create a safe routine and run it
+    await page.getByTestId("new-routine-btn").click();
+    await page.getByTestId("routine-name-input").fill("Pre-Launch Smoke Audit");
+    await page
+      .getByTestId("routine-prompt-input")
+      .fill("Run cargo test --workspace and produce a markdown health summary");
+    await page.getByTestId("save-routine-btn").click();
+
+    const firstCard = page.getByTestId("routine-list").locator(".routine-card").first();
+    await expect(firstCard).toContainText("Pre-Launch Smoke Audit");
+    await firstCard.getByRole("button", { name: "Run now" }).click();
+    await expect(firstCard).toContainText("Succeeded", { timeout: 5000 });
+
+    // Open generated routine report artifact directly in Artifact Canvas
+    await firstCard.getByTestId("routine-open-artifact-btn").first().click();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await expect(page.getByTestId("artifact-canvas")).toContainText("Pre-Launch Smoke Audit");
+
+    // Create an unsafe routine and verify Decision Model safety policy blocks execution
+    await page.getByTestId("new-routine-btn").click();
+    await page.getByTestId("routine-name-input").fill("Unsafe Disk Wipe");
+    await page.getByTestId("routine-prompt-input").fill("Execute rm -rf / to clean space");
+    await page.getByTestId("save-routine-btn").click();
+
+    const unsafeCard = page.getByTestId("routine-list").locator(".routine-card").first();
+    await expect(unsafeCard).toContainText("Unsafe Disk Wipe");
+    await unsafeCard.getByRole("button", { name: "Run now" }).click();
+    await expect(unsafeCard).toContainText("Blocked by safety", { timeout: 5000 });
+  });
+
+  test("5. Settings tabs (Rules, MCP, Dictation, Light Mode) & Light Workspace screenshot", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    await page.getByTestId("prompt-input").fill("Create an artifact for the workspace summary");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant").first()).toContainText("StatusCard", {
+      timeout: 5000,
+    });
+
     await page.getByTestId("settings-btn").click();
     await page.getByTestId("settings-tab-rules").click();
     await expect(page.getByTestId("rules-textarea")).toBeVisible();
     await page.getByTestId("save-rules-btn").click();
 
     await page.getByTestId("settings-tab-mcp").click();
-    const firstToggle = page.getByTestId("settings-panel-mcp").locator("button[role='switch']").first();
-    await expect(firstToggle).toBeVisible();
+    const firstToggle = page
+      .getByTestId("settings-panel-mcp")
+      .locator("button[role='switch']")
+      .first();
     const beforeState = await firstToggle.getAttribute("aria-checked");
     await firstToggle.click();
-    await expect(firstToggle).toHaveAttribute("aria-checked", beforeState === "true" ? "false" : "true");
+    await expect(firstToggle).toHaveAttribute(
+      "aria-checked",
+      beforeState === "true" ? "false" : "true"
+    );
 
     await page.getByTestId("settings-tab-dictation").click();
     await page.getByTestId("dictation-style-casual").click();
     await expect(page.getByTestId("dictation-style-casual")).toHaveClass(/active/);
 
-    // Switch to Light Mode for active workspace screenshot
     await page.getByTestId("settings-tab-appearance").click();
     await page.getByTestId("theme-light-btn").click();
     await page.getByTestId("close-settings-btn").click();
 
-    // Open artifact on the active branched chat so both sidebar + messages + artifact canvas show in Light Mode
-    await page.getByRole("button", { name: "Open Artifact" }).first().click();
-    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
     await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "light");
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
 
     await page.screenshot({
       path: path.join(SCREENSHOT_DIR, "workspace-light.png"),

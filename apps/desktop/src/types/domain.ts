@@ -1,4 +1,7 @@
 export type ThemeMode = "dark" | "light";
+export type WorkspaceMode = "chat" | "code";
+export type ActiveView = "chat" | "projects" | "artifacts" | "scheduled" | "plugins";
+export type ReasoningEffort = "Fast" | "Balanced" | "Deep";
 export type CatalogSlot = "chat" | "decision" | "stt" | "tts" | "multimodal";
 export type PreferencePriority = "balanced" | "speed" | "quality" | "low_memory";
 export type DictationStyle = "Polished" | "Casual" | "Formal" | "Verbatim";
@@ -57,6 +60,24 @@ export interface Recommendation {
   reason: string;
 }
 
+export interface ArtifactItem {
+  id: string;
+  title: string;
+  language: string;
+  code: string;
+  source: "chat" | "routine" | "workspace";
+  updatedAt: string;
+  accent: "slate" | "blue" | "emerald";
+}
+
+export interface ProjectItem {
+  id: string;
+  name: string;
+  path: string;
+  pinned?: boolean;
+  description: string;
+}
+
 export interface ChatMessageItem {
   id: string;
   role: "user" | "assistant";
@@ -81,6 +102,8 @@ export interface ChatSessionItem {
   title: string;
   branchName: string;
   parentBranchName?: string;
+  pinned?: boolean;
+  projectId?: string;
   updatedAt: string;
   messages: ChatMessageItem[];
   checkpoints: ChatCheckpoint[];
@@ -105,3 +128,42 @@ export type DictationState =
   | "transcribing"
   | "cleaning"
   | "injecting";
+
+export type RoutineCadence = "manual" | "hourly" | "daily" | "weekly" | "on_repo_change";
+export type RoutineSafetyPolicy =
+  | "read_only_only"
+  | "decision_model_reviewed"
+  | "require_manual_approval";
+export type RoutineRunStatus = "succeeded" | "blocked_by_safety" | "failed";
+
+export interface RoutineArtifact {
+  title: string;
+  language: string;
+  content: string;
+}
+
+export interface RoutineRun {
+  id: string;
+  routine_id: string;
+  status: RoutineRunStatus;
+  started_at_ms: number;
+  duration_ms: number;
+  model_used: string;
+  safety_verdict: string;
+  summary: string;
+  artifact: RoutineArtifact | null;
+}
+
+export interface ScheduledRoutine {
+  id: string;
+  name: string;
+  prompt: string;
+  project_path: string;
+  cadence: RoutineCadence;
+  model_slot: string;
+  safety_policy: RoutineSafetyPolicy;
+  enabled: boolean;
+  created_at_ms: number;
+  last_run_at_ms: number | null;
+  run_history: RoutineRun[];
+}
