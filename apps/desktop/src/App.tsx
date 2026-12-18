@@ -39,6 +39,7 @@ import {
   ModelSlotsConfig,
   PreferencePriority,
   ProjectItem,
+  effectiveMaxOutputTokens,
   REASONING_EFFORT_LABELS,
   ReasoningEffort,
   ReasoningEffortSetting,
@@ -189,6 +190,7 @@ interface PersistedState {
   artifacts?: ArtifactItem[];
   slots?: ModelSlotsConfig;
   reasoningEffort?: ReasoningEffortSetting | string;
+  persistentMode?: boolean;
   rules?: WorkspaceRulesItem;
 }
 
@@ -273,6 +275,9 @@ export function App() {
     }
     return "auto";
   });
+  const [persistentMode, setPersistentMode] = useState<boolean>(
+    () => persisted.persistentMode === true
+  );
 
   // Unified Settings modal
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -338,6 +343,7 @@ export function App() {
         artifacts,
         slots,
         reasoningEffort,
+        persistentMode,
         rules,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -353,6 +359,7 @@ export function App() {
     artifacts,
     slots,
     reasoningEffort,
+    persistentMode,
     rules,
   ]);
 
@@ -764,6 +771,16 @@ export function App() {
         openSettings("models");
         return;
       }
+      if (cmd === "/persistent") {
+        const next = !persistentMode;
+        setPersistentMode(next);
+        appendSystemNote(
+          next
+            ? "Persistent Mode enabled — maximum output tokens doubled (2x) with multi-stage verification."
+            : "Persistent Mode disabled — restored standard 1x maximum output tokens."
+        );
+        return;
+      }
       if (cmd === "/scheduled") {
         setActiveView("scheduled");
         return;
@@ -863,6 +880,7 @@ export function App() {
             prompt,
             availableChatModels.map((m) => m.id),
             reasoningEffort,
+            persistentMode,
             abortController.signal
           );
           if (decision?.target_model) {
@@ -877,6 +895,13 @@ export function App() {
           routedVia = `Auto-Delegate → ${targetModelId}`;
         }
       }
+
+      const requestedMaxTokens =
+        resolvedEffort !== undefined
+          ? effectiveMaxOutputTokens(resolvedEffort, persistentMode)
+          : reasoningEffort !== "auto"
+            ? effectiveMaxOutputTokens(reasoningEffort, persistentMode)
+            : undefined;
 
       const result = await streamChatCompletion(
         targetModelId,
@@ -895,6 +920,8 @@ export function App() {
           );
         },
         reasoningEffort,
+        persistentMode,
+        requestedMaxTokens,
         abortController.signal
       );
 
@@ -916,6 +943,8 @@ export function App() {
                     routedVia,
                     reasoningEffort: result.reasoningEffort ?? resolvedEffort,
                     reasoningEffortAuto: effortWasAuto,
+                    persistentMode: result.persistentMode ?? persistentMode,
+                    maxTokensBudget: result.maxTokens ?? requestedMaxTokens,
                     artifactCode: extracted?.code,
                     artifactTitle: extracted?.title,
                     streaming: false,
@@ -1154,6 +1183,8 @@ export function App() {
                 availableModels={availableChatModels}
                 reasoningEffort={reasoningEffort}
                 onChangeReasoningEffort={setReasoningEffort}
+                persistentMode={persistentMode}
+                onTogglePersistentMode={() => setPersistentMode((v) => !v)}
                 projects={projects}
                 activeProjectId={activeProjectId}
                 onChangeProject={handleChangeProject}
@@ -1297,6 +1328,16 @@ export function App() {
                                 : REASONING_EFFORT_LABELS[msg.reasoningEffort]}
                             </span>
                           )}
+                          {msg.persistentMode && (
+                            <span
+                              className="persistent-tag"
+                              data-testid="message-persistent-tag"
+                            >
+                              {msg.maxTokensBudget
+                                ? `∞ Persistent · ${msg.maxTokensBudget.toLocaleString()} max`
+                                : "∞ Persistent · 2x"}
+                            </span>
+                          )}
                           <span className="message-time">{msg.timestamp}</span>
                         </div>
                         <div className="message-content">
@@ -1336,6 +1377,8 @@ export function App() {
                   availableModels={availableChatModels}
                   reasoningEffort={reasoningEffort}
                   onChangeReasoningEffort={setReasoningEffort}
+                  persistentMode={persistentMode}
+                  onTogglePersistentMode={() => setPersistentMode((v) => !v)}
                   projects={projects}
                   activeProjectId={activeProjectId}
                   onChangeProject={handleChangeProject}

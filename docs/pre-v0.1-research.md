@@ -63,3 +63,14 @@
    - Users pushed back when ChatGPT Desktop stripped everyday desktop conveniences while merging Codex/Work and sharing opaque usage limits across modes.
    - Source: [ZDNET — I loved ChatGPT Desktop until OpenAI gutted it to make room for Codex and Work](https://www.zdnet.com/article/openai-gutted-chatgpt-desktop-app-for-codex-work)
    - **Super Forge response**: Preserved the calm low-glare desktop ergonomics, bottom-left gear Settings icon, and per-reply transparent telemetry (model used, routed reasoning effort tier, and visible token counter).
+
+## Persistent Mode Research (OpenAI Codex, Dec 2026)
+
+1. **OpenAI Codex Persistent Mode (`∞` / `/persistent` / `/goal`)**
+   - Released by OpenAI on December 11, 2026 alongside GPT-6.3 Astra, Persistent Mode lets Codex keep working toward a user's goal over extended multi-stage execution without waiting for another prompt: it self-checks results, iterates on failures, verifies changes, closes open loops, and can rest between checks while awaiting new input.
+   - Activated via an infinity (`∞`) toggle next to the reasoning control in the desktop app, `/persistent` or `/goal` in Codex CLI, or `model_reasoning_effort=persistent` in `codex exec`. Internally, Codex injects a developer instruction block (`persistent_mode.md`) directing the model to verify completed work and pursue follow-ups rather than stopping at a first partial pass, paired with a long-running execution budget.
+   - Sources:
+     - [ChatGPT Learn — Long-running work (Use Persistent mode)](https://learn.chatgpt.com/docs/long-running-work)
+     - [openai/codex — `codex-rs/core/templates/persistent_mode.md`](https://github.com/openai/codex/blob/f1433fc71f2062ae3c007a03d7ff549bc582d386/codex-rs/core/templates/persistent_mode.md)
+     - [Kanaries — Codex Persistent Mode: How to Turn It On With GPT-6.3 Astra, and What It Costs (Tested, Dec 13 2026)](https://docs.kanaries.net/topics/AICoding/codex-persistent-mode)
+   - **Super Forge response**: Implemented local-first **Persistent Mode** across `sf-core`, `sf-decision`, `sf-mock-server`, `src-tauri`, and the desktop UI (`∞ Persistent` inline footer toggle + `/persistent` slash command), injecting the persistent-execution system directive, **strictly doubling `max_tokens` (2x)** across every reasoning effort tier, and reporting active persistent status + doubled token budget in reply telemetry.

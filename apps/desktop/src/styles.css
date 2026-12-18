@@ -212,6 +212,8 @@ textarea {
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .chat-delete-btn {
@@ -1900,7 +1902,7 @@ kbd {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 8px 4px 0;
+  padding: 6px 2px 0;
   gap: 12px;
 }
 
@@ -1908,26 +1910,110 @@ kbd {
 .composer-below-right {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
+}
+
+.below-control-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.below-leading-icon {
+  position: absolute;
+  left: 8px;
+  color: var(--text-muted);
+  pointer-events: none;
+}
+
+.below-chevron {
+  position: absolute;
+  right: 7px;
+  color: var(--text-muted);
+  pointer-events: none;
+  opacity: 0.72;
 }
 
 .below-select {
   appearance: none;
+  -webkit-appearance: none;
+  field-sizing: content;
+  height: 28px;
   background: transparent;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  padding: 4px 8px;
+  border: none;
+  border-radius: 6px;
+  padding: 0 22px 0 8px;
+  font-family: inherit;
   font-size: 12.5px;
+  font-weight: 500;
+  line-height: 28px;
   color: var(--text-secondary);
   cursor: pointer;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.below-select--with-icon {
+  padding-left: 26px;
 }
 
 .below-select:hover,
-.below-select:focus {
-  background: var(--bg-surface);
-  border-color: var(--border-subtle);
+.below-select:focus-visible {
+  background: var(--bg-hover);
   color: var(--text-primary);
   outline: none;
+}
+
+.below-control-wrap:hover .below-chevron,
+.below-control-wrap:hover .below-leading-icon {
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+.below-toggle-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 8px;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.12s ease, color 0.12s ease;
+}
+
+.below-toggle-btn:hover,
+.below-toggle-btn:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.below-toggle-btn.active {
+  background: var(--bg-surface);
+  color: var(--text-primary);
+}
+
+.below-infinity {
+  font-size: 14px;
+  line-height: 1;
+  color: var(--text-muted);
+}
+
+.below-toggle-btn.active .below-infinity {
+  color: var(--text-primary);
+}
+
+.below-toggle-hint {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--text-muted);
 }
 
 .effort-pill {
@@ -2553,26 +2639,7 @@ kbd {
   background: #e8ecf2;
 }
 
-/* 4-level Reasoning Effort selector & telemetry pills */
-.effort-select {
-  appearance: none;
-  background: var(--bg-main);
-  border: 1px solid var(--border-subtle);
-  border-radius: 8px;
-  padding: 5px 10px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  cursor: pointer;
-}
-
-.effort-select:hover,
-.effort-select:focus {
-  border-color: var(--border-strong);
-  color: var(--text-primary);
-  outline: none;
-}
-
+/* Reasoning Effort & Persistent Mode telemetry pills */
 .effort-tag {
   font-size: 11px;
   padding: 1px 7px;
@@ -2580,6 +2647,17 @@ kbd {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.persistent-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  white-space: nowrap;
 }
 
 .chat-project-pill {
@@ -2589,12 +2667,16 @@ kbd {
   background: var(--bg-surface);
   border: 1px solid var(--border-subtle);
   color: var(--text-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 button.chat-mode-tag {
   cursor: pointer;
   color: var(--text-secondary);
   font-family: inherit;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 button.chat-mode-tag:hover {
