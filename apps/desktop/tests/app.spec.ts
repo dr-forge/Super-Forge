@@ -1,227 +1,180 @@
-import fs from "node:fs";
 import path from "node:path";
 import { expect, test } from "@playwright/test";
 
 const SCREENSHOT_DIR = path.resolve(process.cwd(), "../../docs/screenshots");
 
-test.describe("Super Forge v0.1 Desktop UI", () => {
-  test("defaults to OpenCode dark mode, shows footer telemetry, and toggles to light mode cleanly", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
+test.describe("Super Forge Redesigned Desktop UI", () => {
+  test("1. Claude-style left chat sidebar, collapse toggle, and single corner Settings button", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 820 });
     await page.goto("/");
 
-    // Verify minimal home screen elements
-    await expect(page.getByLabel("Super Forge")).toBeVisible();
-    await expect(page.getByTestId("prompt-input")).toHaveAttribute("placeholder", "Ask anything...");
-    await expect(page.getByTestId("footer-path")).toHaveText("~");
-    await expect(page.getByTestId("footer-version")).toHaveText("0.1.0");
-    await expect(page.getByTestId("footer-telemetry")).toContainText("2/4 slots");
+    // Default theme is dark
+    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "dark");
 
-    // Verify dark mode default
-    const html = page.locator("html");
-    await expect(html).toHaveAttribute("data-theme", "dark");
+    // Clean original home screen (no OpenCode clutter)
+    await expect(page.getByTestId("empty-home")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Super Forge" })).toBeVisible();
+    await expect(page.locator("body")).not.toContainText("tab agents");
+    await expect(page.locator("body")).not.toContainText("ctrl+p commands");
 
-    // Save visual verification screenshot: Dark Mode Home
-    fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, "home-dark.png") });
+    // Left chat sidebar is visible by default with New chat + Settings in corner
+    await expect(page.getByTestId("chat-sidebar")).toBeVisible();
+    await expect(page.getByTestId("new-chat-btn")).toBeVisible();
+    await expect(page.getByTestId("settings-btn")).toBeVisible();
 
-    // Toggle to light mode
-    await page.getByTestId("theme-toggle").click();
-    await expect(html).toHaveAttribute("data-theme", "light");
+    // Capture clean Dark Mode home screenshot
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "home-dark.png"),
+      fullPage: false,
+    });
 
-    // Toggle back to dark mode
-    await page.getByTestId("theme-toggle").click();
-    await expect(html).toHaveAttribute("data-theme", "dark");
+    // Create a second chat and switch between chats
+    const initialRows = await page.getByTestId("chat-list").locator(".chat-row").count();
+    await page.getByTestId("new-chat-btn").click();
+    await expect(page.getByTestId("chat-list").locator(".chat-row")).toHaveCount(initialRows + 1);
+
+    // Collapse sidebar and verify expand + corner Settings remain accessible
+    await page.getByTestId("collapse-sidebar-btn").click();
+    await expect(page.getByTestId("sidebar-collapsed")).toBeVisible();
+    await expect(page.getByTestId("settings-btn")).toBeVisible();
+
+    await page.getByTestId("expand-sidebar-btn").click();
+    await expect(page.getByTestId("chat-sidebar")).toBeVisible();
   });
 
-  test("opens 4-slot model setup with hardware detection and recommendations", async ({ page }) => {
+  test("2. Inline Model Switcher in composer switches between Auto-Delegate and direct models", async ({
+    page,
+  }) => {
     await page.goto("/");
-    await page.getByTestId("open-model-setup").click();
 
-    await expect(page.getByTestId("model-setup-modal")).toBeVisible();
-    await expect(page.getByTestId("hardware-summary")).toContainText("cores");
-    await expect(page.getByTestId("rec-qwen2.5-coder-7b-q4")).toBeVisible();
+    const switcher = page.getByTestId("model-switcher");
+    await expect(switcher).toBeVisible();
+    await expect(switcher).toHaveValue("auto_delegate");
 
-    // Switch to Decision slot tab
-    await page.getByTestId("slot-tab-decision").click();
-    await expect(page.getByTestId("rec-qwen2.5-1.5b-decision-q4")).toBeVisible();
+    await switcher.selectOption("qwen2.5-coder-7b-q4");
+    await expect(switcher).toHaveValue("qwen2.5-coder-7b-q4");
 
-    await page.getByTestId("close-model-setup").click();
-    await expect(page.getByTestId("model-setup-modal")).not.toBeVisible();
+    await switcher.selectOption("auto_delegate");
+    await expect(switcher).toHaveValue("auto_delegate");
   });
 
-  test("enforces polite capability gating for STT/TTS and Multimodal, then unlocks after activation", async ({ page }) => {
+  test("3. Corner Settings -> Appearance toggles Dark Mode and Light Mode", async ({ page }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "dark");
+
+    await page.getByTestId("settings-btn").click();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+
+    await page.getByTestId("settings-tab-appearance").click();
+    await expect(page.getByTestId("settings-panel-appearance")).toBeVisible();
+
+    await page.getByTestId("theme-light-btn").click();
+    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "light");
+
+    await page.getByTestId("theme-dark-btn").click();
+    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "dark");
+
+    await page.getByTestId("close-settings-btn").click();
+    await expect(page.getByTestId("settings-modal")).toBeHidden();
+  });
+
+  test("4. Polite capability gating directs to Settings -> Models and unlocks Mic & Live", async ({
+    page,
+  }) => {
     await page.goto("/");
 
-    // 1. Trigger Voice Dictation while Slot 3 is inactive -> polite gating banner
-    await page.getByTestId("dictation-trigger").click();
-    const banner = page.getByTestId("capability-gating-banner");
-    await expect(banner).toBeVisible();
-    await expect(banner).toContainText("Speech Model Required");
+    // Clicking Mic when STT is inactive shows polite gating banner
+    await page.getByTestId("mic-btn").click();
+    await expect(page.getByTestId("gating-banner")).toBeVisible();
+    await expect(page.getByTestId("gating-banner")).toContainText("Settings → Models");
 
-    // Jump straight to Model Setup STT tab and activate Parakeet
-    await page.getByTestId("gating-open-settings").click();
-    await expect(page.getByTestId("rec-parakeet-tdt-0.6b-onnx")).toBeVisible();
-    await page.getByTestId("activate-parakeet-tdt-0.6b-onnx").click();
-    await page.getByTestId("close-model-setup").click();
+    // Jump directly to Settings -> Models from gating banner
+    await page.getByTestId("gating-open-settings-btn").click();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await expect(page.getByTestId("rec-slot-select")).toHaveValue("stt");
+    await expect(page.getByTestId("recommendations-list")).not.toContainText("Loading");
 
-    // Voice Dictation now unlocks and opens HUD pill
-    await page.getByTestId("dictation-trigger").click();
+    // Activate recommended STT model
+    await page.getByTestId("recommendations-list").getByRole("button", { name: "Activate" }).first().click();
+    await expect(page.getByTestId("slot-card-stt")).not.toContainText("Inactive");
+
+    // Also activate Multimodal model
+    await page.getByTestId("rec-slot-select").selectOption("multimodal");
+    await expect(page.getByTestId("recommendations-list").getByRole("button", { name: "Activate" }).first()).toBeVisible();
+    await page.getByTestId("recommendations-list").getByRole("button", { name: "Activate" }).first().click();
+    await expect(page.getByTestId("slot-card-multimodal")).not.toContainText("Inactive");
+
+    await page.getByTestId("close-settings-btn").click();
+
+    // Now Mic triggers the Dictation HUD pill and injects Pass A cleaned text
+    await page.getByTestId("mic-btn").click();
     await expect(page.getByTestId("dictation-hud")).toBeVisible();
-    await expect(page.getByTestId("dictation-state")).toHaveText("recording");
-    await page.getByTestId("dictation-cancel-btn").click();
+    await expect(page.getByTestId("prompt-input")).toHaveValue(/Super Forge/, { timeout: 5000 });
 
-    // 2. Trigger Live Multimodal while Slot 4 is inactive -> polite gating banner
-    await page.getByTestId("live-multimodal-trigger").click();
-    await expect(banner).toBeVisible();
-    await expect(banner).toContainText("Multimodal Model Required");
-
-    await page.getByTestId("gating-open-settings").click();
-    await expect(page.getByTestId("rec-qwen2.5-omni-7b-q4")).toBeVisible();
-    await page.getByTestId("activate-qwen2.5-omni-7b-q4").click();
-    await page.getByTestId("close-model-setup").click();
-
-    // Live Multimodal now unlocks
-    await page.getByTestId("live-multimodal-trigger").click();
-    await expect(page.getByTestId("live-multimodal-active")).toBeVisible();
+    // Live button activates Live multimodal banner
+    await page.getByTestId("live-btn").click();
+    await expect(page.getByTestId("live-session-banner")).toBeVisible();
   });
 
-  test("streams SSE chat completion with Auto-Delegate badge, Artifact pane, and telemetry update", async ({ page }) => {
-    await page.setViewportSize({ width: 1280, height: 800 });
+  test("5. SSE streaming chat, Artifact Canvas, slash commands, Settings Rules/MCP/Dictation, and Light Mode workspace screenshot", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1280, height: 820 });
     await page.goto("/");
 
-    const input = page.getByTestId("prompt-input");
-    await input.fill("Generate a React status card artifact");
-    await page.getByTestId("send-prompt-btn").click();
+    // Send a coding prompt that triggers SSE streaming + code block artifact
+    await page.getByTestId("prompt-input").fill("Create a StatusCard artifact component");
+    await page.getByTestId("send-btn").click();
 
-    await expect(page.getByTestId("msg-user")).toContainText("Generate a React status card artifact");
-    await expect(page.getByTestId("msg-assistant")).toContainText("Generated artifact");
-    await expect(page.getByTestId("auto-delegate-badge")).toContainText("Auto-Delegate");
-    await expect(page.getByTestId("artifact-pane")).toBeVisible();
-    await expect(page.getByTestId("artifact-pane")).toContainText("StatusCard");
+    await expect(page.getByTestId("message-user")).toHaveCount(1);
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1);
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible({ timeout: 8000 });
 
-    // Token telemetry incremented after streaming completion
-    await expect(page.getByTestId("footer-telemetry")).not.toContainText("0 tok");
+    // Slash commands: /checkpoint, /branch, /rewind
+    await page.getByTestId("prompt-input").fill("/checkpoint");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("messages-list")).toContainText("Saved Checkpoint #1");
 
-    // Switch to Light Mode and capture visual verification screenshot: Active Workspace + Artifact
-    await page.getByTestId("theme-toggle").click();
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
-    await page.screenshot({ path: path.join(SCREENSHOT_DIR, "workspace-light.png") });
-  });
+    await page.getByTestId("prompt-input").fill("/rewind");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1);
 
-  test("executes slash commands (/theme, /checkpoint, /branch, /rewind, /mcp) with autocomplete popover", async ({ page }) => {
-    await page.goto("/");
-    const input = page.getByTestId("prompt-input");
+    await page.getByTestId("prompt-input").fill("/branch");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("chat-list")).toContainText("branch-");
 
-    // Typing "/" shows inline autocomplete popover
-    await input.fill("/");
-    await expect(page.getByTestId("slash-popover")).toBeVisible();
-    await expect(page.getByTestId("slash-opt-theme")).toBeVisible();
-    await expect(page.getByTestId("slash-opt-mcp")).toBeVisible();
+    // Verify Settings -> Rules, MCP Plugins, and Dictation tabs
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-tab-rules").click();
+    await expect(page.getByTestId("rules-textarea")).toBeVisible();
+    await page.getByTestId("save-rules-btn").click();
 
-    // /theme toggles dark -> light
-    await input.fill("/theme");
-    await input.press("Enter");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+    await page.getByTestId("settings-tab-mcp").click();
+    const firstToggle = page.getByTestId("settings-panel-mcp").locator("button[role='switch']").first();
+    await expect(firstToggle).toBeVisible();
+    const beforeState = await firstToggle.getAttribute("aria-checked");
+    await firstToggle.click();
+    await expect(firstToggle).toHaveAttribute("aria-checked", beforeState === "true" ? "false" : "true");
 
-    // Send a normal message, then /checkpoint and /branch
-    await input.fill("First architecture message");
-    await input.press("Enter");
-    await expect(page.getByTestId("msg-assistant")).toHaveCount(1);
+    await page.getByTestId("settings-tab-dictation").click();
+    await page.getByTestId("dictation-style-casual").click();
+    await expect(page.getByTestId("dictation-style-casual")).toHaveClass(/active/);
 
-    await input.fill("/checkpoint v1-baseline");
-    await input.press("Enter");
-    await expect(page.getByTestId("workspace-sidebar")).toBeVisible();
-    await expect(page.getByTestId("workspace-sidebar")).toContainText("v1-baseline");
+    // Switch to Light Mode for active workspace screenshot
+    await page.getByTestId("settings-tab-appearance").click();
+    await page.getByTestId("theme-light-btn").click();
+    await page.getByTestId("close-settings-btn").click();
 
-    // Add a second message and rewind via /rewind
-    await input.fill("Second exploratory message");
-    await input.press("Enter");
-    await expect(page.getByTestId("msg-assistant")).toHaveCount(2);
+    // Open artifact on the active branched chat so both sidebar + messages + artifact canvas show in Light Mode
+    await page.getByRole("button", { name: "Open Artifact" }).first().click();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-theme", "light");
 
-    await input.fill("/rewind");
-    await input.press("Enter");
-    await expect(page.getByTestId("msg-assistant")).toHaveCount(1);
-
-    // Fork a new branch via /branch
-    await input.fill("/branch feature-exp");
-    await input.press("Enter");
-    await expect(page.getByTestId("active-branch-label")).toHaveText("feature-exp");
-    await expect(page.getByTestId("session-branch-feature-exp")).toBeVisible();
-
-    // Open MCP plugins drawer via /mcp and toggle a plugin
-    await input.fill("/mcp");
-    await input.press("Enter");
-    await expect(page.getByTestId("mcp-plugins-drawer")).toBeVisible();
-    const ragToggle = page.getByTestId("mcp-toggle-local-rag");
-    await expect(ragToggle).toHaveText("Enable");
-    await ragToggle.click();
-    await expect(ragToggle).toHaveText("Enabled");
-    await page.getByTestId("close-mcp-drawer").click();
-    await expect(page.getByTestId("mcp-plugins-drawer")).not.toBeVisible();
-  });
-
-  test("forks branch from a message and edits Project Rules & Memory in sidebar", async ({ page }) => {
-    await page.goto("/");
-    const input = page.getByTestId("prompt-input");
-
-    await input.fill("Draft core engine");
-    await input.press("Enter");
-    await expect(page.getByTestId("msg-assistant")).toHaveCount(1);
-
-    // Click Fork on the first message
-    await page.getByTestId("fork-msg-btn").first().click();
-    await expect(page.getByTestId("workspace-sidebar")).toBeVisible();
-    await expect(page.getByTestId("active-branch-label")).toHaveText("fork-1");
-    await expect(page.getByTestId("msg-user")).toHaveCount(1);
-
-    // Switch to Rules tab in Sidebar and save updated workspace rules
-    await page.getByTestId("sidebar-tab-rules").click();
-    const rulesInput = page.getByTestId("sidebar-rules-input");
-    await expect(rulesInput).toBeVisible();
-    await rulesInput.fill("# Custom Rules\n- Always run cargo test.");
-    await page.getByTestId("sidebar-save-rules").click();
-
-    // Open Project Rules modal via /rules to verify persistence
-    await input.fill("/rules");
-    await input.press("Enter");
-    await expect(page.getByTestId("project-rules-modal")).toBeVisible();
-    await expect(page.getByTestId("project-rules-input")).toHaveValue(
-      "# Custom Rules\n- Always run cargo test."
-    );
-    await page.getByTestId("close-rules-modal").click();
-  });
-
-  test("opens command palette via Ctrl+K and runs Dictation HUD cleanup & injection", async ({ page }) => {
-    await page.goto("/");
-
-    // Focus app and open command palette with Ctrl+K
-    await page.getByTestId("prompt-input").click();
-    await page.keyboard.press("Control+KeyK");
-    await expect(page.getByTestId("command-palette")).toBeVisible();
-    await page.getByTestId("palette-action-model-setup").click();
-
-    // Activate STT model so dictation HUD can run
-    await page.getByTestId("slot-tab-stt").click();
-    await page.getByTestId("activate-parakeet-tdt-0.6b-onnx").click();
-    await page.getByTestId("close-model-setup").click();
-
-    // Open command palette with Ctrl+P and start dictation
-    await page.getByTestId("prompt-input").click();
-    await page.keyboard.press("Control+KeyP");
-    await expect(page.getByTestId("command-palette")).toBeVisible();
-    await page.getByTestId("palette-action-start-dictation").click();
-
-    await expect(page.getByTestId("dictation-hud")).toBeVisible();
-    await expect(page.getByTestId("dictation-state")).toHaveText("recording");
-    await page.getByTestId("dictation-latch-btn").click();
-    await expect(page.getByTestId("dictation-latch-btn")).toHaveText("Latched");
-
-    // Transcribe -> Pass A cleanup on sf-mock-server -> inject into prompt
-    await page.getByTestId("dictation-stop-btn").click();
-    await expect(page.getByTestId("dictation-hud")).not.toBeVisible();
-    await expect(page.getByTestId("prompt-input")).toHaveValue(
-      "run the Super Forge workspace tests, please"
-    );
+    await page.screenshot({
+      path: path.join(SCREENSHOT_DIR, "workspace-light.png"),
+      fullPage: false,
+    });
   });
 });

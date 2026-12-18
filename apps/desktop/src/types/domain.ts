@@ -1,7 +1,9 @@
 export type ThemeMode = "dark" | "light";
-export type AgentMode = "Build" | "Plan" | "Chat";
 export type CatalogSlot = "chat" | "decision" | "stt" | "tts" | "multimodal";
 export type PreferencePriority = "balanced" | "speed" | "quality" | "low_memory";
+export type DictationStyle = "Polished" | "Casual" | "Formal" | "Verbatim";
+export type SettingsTab = "models" | "appearance" | "rules" | "mcp" | "dictation";
+
 export type FeatureKind =
   | "chat"
   | "auto_delegate"
@@ -62,7 +64,15 @@ export interface ChatMessageItem {
   modelUsed?: string;
   routedVia?: string;
   artifactCode?: string;
+  artifactTitle?: string;
   streaming?: boolean;
+  timestamp: string;
+}
+
+export interface ChatCheckpoint {
+  id: string;
+  label: string;
+  messageCount: number;
   timestamp: string;
 }
 
@@ -71,8 +81,9 @@ export interface ChatSessionItem {
   title: string;
   branchName: string;
   parentBranchName?: string;
+  updatedAt: string;
   messages: ChatMessageItem[];
-  checkpoints: { id: string; label: string; messageCount: number }[];
+  checkpoints: ChatCheckpoint[];
 }
 
 export interface McpPluginItem {

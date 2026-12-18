@@ -1,0 +1,475 @@
+import React from "react";
+import {
+  CatalogSlot,
+  DictationStyle,
+  HardwareProfile,
+  McpPluginItem,
+  ModelRef,
+  ModelSlotsConfig,
+  PreferencePriority,
+  Recommendation,
+  SettingsTab,
+  ThemeMode,
+  WorkspaceRulesItem,
+} from "../types/domain";
+
+interface SettingsModalProps {
+  open: boolean;
+  activeTab: SettingsTab;
+  onSelectTab: (tab: SettingsTab) => void;
+  onClose: () => void;
+  theme: ThemeMode;
+  onSetTheme: (theme: ThemeMode) => void;
+  slots: ModelSlotsConfig;
+  onSetDefaultChatMode: (mode: "direct" | "auto_delegate") => void;
+  onClearSlot: (slot: CatalogSlot) => void;
+  hardwareSummary: string;
+  hardwareProfile: HardwareProfile | null;
+  recSlot: CatalogSlot;
+  recPriority: PreferencePriority;
+  recommendations: Recommendation[];
+  loadingRecs: boolean;
+  onChangeRecSlot: (slot: CatalogSlot) => void;
+  onChangeRecPriority: (priority: PreferencePriority) => void;
+  onActivateModel: (slot: CatalogSlot, model: ModelRef) => void;
+  rules: WorkspaceRulesItem;
+  onChangeRules: (content: string) => void;
+  onSaveRules: () => void;
+  rulesSavedNotice: boolean;
+  mcpPlugins: McpPluginItem[];
+  onToggleMcpPlugin: (id: string) => void;
+  dictationStyle: DictationStyle;
+  onChangeDictationStyle: (style: DictationStyle) => void;
+  onTestDictationHud: () => void;
+}
+
+const TABS: { id: SettingsTab; label: string }[] = [
+  { id: "models", label: "Models" },
+  { id: "appearance", label: "Appearance" },
+  { id: "rules", label: "Rules & Memory" },
+  { id: "mcp", label: "MCP Plugins" },
+  { id: "dictation", label: "Dictation" },
+];
+
+export const SettingsModal: React.FC<SettingsModalProps> = ({
+  open,
+  activeTab,
+  onSelectTab,
+  onClose,
+  theme,
+  onSetTheme,
+  slots,
+  onSetDefaultChatMode,
+  onClearSlot,
+  hardwareSummary,
+  hardwareProfile,
+  recSlot,
+  recPriority,
+  recommendations,
+  loadingRecs,
+  onChangeRecSlot,
+  onChangeRecPriority,
+  onActivateModel,
+  rules,
+  onChangeRules,
+  onSaveRules,
+  rulesSavedNotice,
+  mcpPlugins,
+  onToggleMcpPlugin,
+  dictationStyle,
+  onChangeDictationStyle,
+  onTestDictationHud,
+}) => {
+  if (!open) return null;
+
+  return (
+    <div
+      className="modal-backdrop"
+      data-testid="settings-modal"
+      role="dialog"
+      aria-modal="true"
+      aria-label="Settings"
+      onClick={onClose}
+    >
+      <div className="settings-shell" onClick={(e) => e.stopPropagation()}>
+        <aside className="settings-nav">
+          <div className="settings-nav-title">Settings</div>
+          {TABS.map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              className={`settings-nav-btn ${activeTab === tab.id ? "active" : ""}`}
+              data-testid={`settings-tab-${tab.id}`}
+              onClick={() => onSelectTab(tab.id)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </aside>
+
+        <section className="settings-content">
+          <header className="settings-content-header">
+            <h2>{TABS.find((t) => t.id === activeTab)?.label}</h2>
+            <button
+              type="button"
+              className="icon-btn"
+              onClick={onClose}
+              aria-label="Close settings"
+              data-testid="close-settings-btn"
+            >
+              ×
+            </button>
+          </header>
+
+          <div className="settings-scroll">
+            {activeTab === "models" && (
+              <div className="settings-section" data-testid="settings-panel-models">
+                <div className="settings-group-header">
+                  <div>
+                    <h3>4-Slot Default Models</h3>
+                    <p className="settings-hint">
+                      Configure default chat routing, decision model, and optional speech or multimodal slots.
+                    </p>
+                  </div>
+                  <div className="mode-toggle-group">
+                    <button
+                      type="button"
+                      className={`seg-btn ${slots.defaultChatMode === "auto_delegate" ? "active" : ""}`}
+                      onClick={() => onSetDefaultChatMode("auto_delegate")}
+                      data-testid="mode-auto-delegate-btn"
+                    >
+                      Auto-Delegate
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn ${slots.defaultChatMode === "direct" ? "active" : ""}`}
+                      onClick={() => onSetDefaultChatMode("direct")}
+                      data-testid="mode-direct-btn"
+                    >
+                      Direct
+                    </button>
+                  </div>
+                </div>
+
+                <div className="slots-grid">
+                  <div className="slot-card" data-testid="slot-card-chat">
+                    <div className="slot-card-top">
+                      <span className="slot-index">1</span>
+                      <span className="slot-title">Default Chat</span>
+                    </div>
+                    <div className="slot-value">
+                      {slots.defaultChatMode === "auto_delegate"
+                        ? `Auto-Delegate (${slots.defaultChatModel?.displayName ?? "Fallback"})`
+                        : slots.defaultChatModel?.displayName ?? "Not configured"}
+                    </div>
+                  </div>
+
+                  <div className="slot-card" data-testid="slot-card-decision">
+                    <div className="slot-card-top">
+                      <span className="slot-index">2</span>
+                      <span className="slot-title">Decision Model</span>
+                    </div>
+                    <div className="slot-value">
+                      {slots.decisionModel?.displayName ?? "Not configured"}
+                    </div>
+                  </div>
+
+                  <div className="slot-card" data-testid="slot-card-stt">
+                    <div className="slot-card-top">
+                      <span className="slot-index">3</span>
+                      <span className="slot-title">STT & TTS (Optional)</span>
+                      {slots.sttModel && (
+                        <button
+                          type="button"
+                          className="slot-clear-btn"
+                          onClick={() => onClearSlot("stt")}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div className="slot-value">
+                      {slots.sttModel?.displayName ?? "Inactive — dictation gated"}
+                    </div>
+                  </div>
+
+                  <div className="slot-card" data-testid="slot-card-multimodal">
+                    <div className="slot-card-top">
+                      <span className="slot-index">4</span>
+                      <span className="slot-title">Multimodal (Optional)</span>
+                      {slots.multimodalModel && (
+                        <button
+                          type="button"
+                          className="slot-clear-btn"
+                          onClick={() => onClearSlot("multimodal")}
+                        >
+                          Clear
+                        </button>
+                      )}
+                    </div>
+                    <div className="slot-value">
+                      {slots.multimodalModel?.displayName ?? "Inactive — live mode gated"}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="hardware-bar" data-testid="hardware-summary">
+                  <span className="hardware-dot" />
+                  <span>{hardwareSummary}</span>
+                  {hardwareProfile && hardwareProfile.gpus.length > 0 && (
+                    <span className="hardware-gpu">
+                      {hardwareProfile.gpus.map((g) => `${g.name} (${Math.round(g.vram_mb / 1024)} GB)`).join(", ")}
+                    </span>
+                  )}
+                </div>
+
+                <div className="recommender-header">
+                  <div>
+                    <h3>Curated Hugging Face Catalog & Recommender</h3>
+                    <p className="settings-hint">
+                      Hardware-aware recommendations scored against detected RAM and VRAM.
+                    </p>
+                  </div>
+                  <div className="recommender-controls">
+                    <select
+                      className="sf-select"
+                      data-testid="rec-slot-select"
+                      value={recSlot}
+                      onChange={(e) => onChangeRecSlot(e.target.value as CatalogSlot)}
+                    >
+                      <option value="chat">Slot: Chat</option>
+                      <option value="decision">Slot: Decision</option>
+                      <option value="stt">Slot: STT</option>
+                      <option value="tts">Slot: TTS</option>
+                      <option value="multimodal">Slot: Multimodal</option>
+                    </select>
+                    <select
+                      className="sf-select"
+                      data-testid="rec-priority-select"
+                      value={recPriority}
+                      onChange={(e) => onChangeRecPriority(e.target.value as PreferencePriority)}
+                    >
+                      <option value="balanced">Balanced</option>
+                      <option value="speed">Speed</option>
+                      <option value="quality">Quality</option>
+                      <option value="low_memory">Low Memory</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div className="rec-list" data-testid="recommendations-list">
+                  {loadingRecs && <div className="empty-note">Loading recommendations...</div>}
+                  {!loadingRecs &&
+                    recommendations.map((rec) => (
+                      <div key={rec.entry.id} className="rec-card" data-testid={`rec-card-${rec.entry.id}`}>
+                        <div className="rec-info">
+                          <div className="rec-title-row">
+                            <span className="rec-name">{rec.entry.name}</span>
+                            <span className="rec-badge">{rec.entry.quantization}</span>
+                            <span className="rec-badge">
+                              {(rec.entry.size_mb / 1024).toFixed(1)} GB
+                            </span>
+                            <span className={`rec-fit ${rec.fits_vram || rec.fits_ram ? "ok" : "warn"}`}>
+                              {rec.fits_vram ? "Fits VRAM" : rec.fits_ram ? "Fits RAM" : "Tight fit"}
+                            </span>
+                          </div>
+                          <div className="rec-meta">
+                            <span>{rec.entry.hf_repo}</span>
+                            <span>·</span>
+                            <span>Score {rec.score.toFixed(0)}</span>
+                            <span>·</span>
+                            <span>{rec.reason}</span>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="primary-sm-btn"
+                          data-testid={`activate-model-${rec.entry.id}`}
+                          onClick={() =>
+                            onActivateModel(recSlot, {
+                              id: rec.entry.id,
+                              displayName: rec.entry.name,
+                              provider: recSlot === "stt" || recSlot === "tts" ? "local_onnx" : "llama_cpp",
+                            })
+                          }
+                        >
+                          Activate
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            )}
+
+            {activeTab === "appearance" && (
+              <div className="settings-section" data-testid="settings-panel-appearance">
+                <h3>Theme</h3>
+                <p className="settings-hint">
+                  Super Forge defaults to a quiet dark palette. Switch to Light Mode anytime.
+                </p>
+                <div className="theme-cards">
+                  <button
+                    type="button"
+                    className={`theme-card ${theme === "dark" ? "active" : ""}`}
+                    data-testid="theme-dark-btn"
+                    onClick={() => onSetTheme("dark")}
+                  >
+                    <div className="theme-swatch dark-swatch">
+                      <span className="swatch-sidebar" />
+                      <span className="swatch-main" />
+                    </div>
+                    <div className="theme-card-label">
+                      <strong>Dark</strong>
+                      <span>Default low-glare workspace</span>
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    className={`theme-card ${theme === "light" ? "active" : ""}`}
+                    data-testid="theme-light-btn"
+                    onClick={() => onSetTheme("light")}
+                  >
+                    <div className="theme-swatch light-swatch">
+                      <span className="swatch-sidebar" />
+                      <span className="swatch-main" />
+                    </div>
+                    <div className="theme-card-label">
+                      <strong>Light</strong>
+                      <span>High-contrast daylight surface</span>
+                    </div>
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {activeTab === "rules" && (
+              <div className="settings-section" data-testid="settings-panel-rules">
+                <div className="settings-group-header">
+                  <div>
+                    <h3>{rules.filename}</h3>
+                    <p className="settings-hint">
+                      Project rules and workspace memory injected into every session.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="primary-sm-btn"
+                    data-testid="save-rules-btn"
+                    onClick={onSaveRules}
+                  >
+                    {rulesSavedNotice ? "Saved" : "Save rules"}
+                  </button>
+                </div>
+                <textarea
+                  className="rules-editor"
+                  data-testid="rules-textarea"
+                  rows={12}
+                  value={rules.content}
+                  onChange={(e) => onChangeRules(e.target.value)}
+                />
+              </div>
+            )}
+
+            {activeTab === "mcp" && (
+              <div className="settings-section" data-testid="settings-panel-mcp">
+                <h3>One-Click MCP Plugins</h3>
+                <p className="settings-hint">
+                  Enable or disable local Model Context Protocol servers for this workspace.
+                </p>
+                <div className="mcp-list">
+                  {mcpPlugins.map((plugin) => (
+                    <div key={plugin.id} className="mcp-row" data-testid={`mcp-row-${plugin.id}`}>
+                      <div>
+                        <div className="mcp-name">
+                          {plugin.name}
+                          <span className="mcp-transport">{plugin.transport}</span>
+                        </div>
+                        <div className="mcp-desc">{plugin.description}</div>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={plugin.enabled}
+                        className={`toggle-switch ${plugin.enabled ? "on" : ""}`}
+                        data-testid={`mcp-toggle-${plugin.id}`}
+                        onClick={() => onToggleMcpPlugin(plugin.id)}
+                      >
+                        <span className="toggle-thumb" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeTab === "dictation" && (
+              <div className="settings-section" data-testid="settings-panel-dictation">
+                <h3>Local-First Dictation Pipeline</h3>
+                <p className="settings-hint">
+                  Two-pass cleanup (Pass A deterministic rules + optional Pass B LLM polish) with clipboard-preserving injection.
+                </p>
+
+                <div className="dictation-grid">
+                  <div className="dictation-card">
+                    <div className="dictation-card-label">Push-to-Talk</div>
+                    <kbd>Ctrl + Space</kbd>
+                  </div>
+                  <div className="dictation-card">
+                    <div className="dictation-card-label">Hands-Free Latch</div>
+                    <kbd>Hold + Tap Space</kbd>
+                  </div>
+                  <div className="dictation-card">
+                    <div className="dictation-card-label">Command Mode</div>
+                    <kbd>Shift + Hotkey</kbd>
+                  </div>
+                  <div className="dictation-card">
+                    <div className="dictation-card-label">Cancel</div>
+                    <kbd>Esc</kbd>
+                  </div>
+                </div>
+
+                <div className="dictation-style-row">
+                  <div>
+                    <div className="field-label">Pass B Cleanup Style</div>
+                    <div className="settings-hint">Applied when LLM polish is active.</div>
+                  </div>
+                  <div className="mode-toggle-group">
+                    {(["Polished", "Casual", "Formal", "Verbatim"] as DictationStyle[]).map((style) => (
+                      <button
+                        key={style}
+                        type="button"
+                        className={`seg-btn ${dictationStyle === style ? "active" : ""}`}
+                        data-testid={`dictation-style-${style.toLowerCase()}`}
+                        onClick={() => onChangeDictationStyle(style)}
+                      >
+                        {style}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="dictation-test-row">
+                  <div>
+                    <div className="field-label">Floating HUD Pill Preview</div>
+                    <div className="settings-hint">
+                      Requires an active STT model in Settings → Models.
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    className="primary-sm-btn"
+                    data-testid="test-dictation-btn"
+                    onClick={onTestDictationHud}
+                  >
+                    Test Dictation HUD
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+    </div>
+  );
+};
