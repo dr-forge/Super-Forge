@@ -37,11 +37,14 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(settingsBtn).toHaveAttribute("aria-label", "Settings");
     expect((await settingsBtn.textContent())?.trim()).toBe("");
 
-    // Composer + below-composer Project & Model Switcher row + Recent Artifacts strip
+    // Composer + restrained borderless below-composer controls + Recent Artifacts strip
     await expect(page.getByTestId("attach-context-btn")).toBeVisible();
     await expect(page.getByTestId("project-selector")).toBeVisible();
     await expect(page.getByTestId("model-switcher")).toBeVisible();
-    await expect(page.getByTestId("auto-badge")).toBeVisible();
+    await expect(page.getByTestId("effort-selector")).toBeVisible();
+    await expect(page.getByTestId("persistent-toggle")).toBeVisible();
+    await expect(page.getByTestId("persistent-toggle")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByTestId("auto-badge")).toHaveCount(0);
     await expect(page.getByTestId("recent-artifacts")).toBeVisible();
 
     // Capture fresh Dark Home screenshot
@@ -241,6 +244,79 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.getByTestId("send-btn").click();
     await expect(page.getByTestId("message-assistant").last()).toContainText(
       "Branched conversation onto branch-"
+    );
+  });
+
+  test("7. Codex-style Persistent Mode doubles max_tokens (2x), persists state, and keeps chat header pill single-line", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    const seenPayloads: Array<{
+      persistent_mode?: boolean;
+      max_tokens?: number;
+      reasoning_effort?: string;
+    }> = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/v1/chat/completions") && req.method() === "POST") {
+        try {
+          const body = req.postDataJSON();
+          if (body?.stream) {
+            seenPayloads.push({
+              persistent_mode: body.persistent_mode,
+              max_tokens: body.max_tokens,
+              reasoning_effort: body.reasoning_effort,
+            });
+          }
+        } catch {
+          // ignore non-JSON
+        }
+      }
+    });
+
+    // Enable Persistent Mode via footer toggle and select High effort (base 8,192 -> 16,384)
+    const persistentToggle = page.getByTestId("persistent-toggle");
+    await persistentToggle.click();
+    await expect(persistentToggle).toHaveAttribute("aria-pressed", "true");
+    await expect(persistentToggle).toContainText("2x");
+
+    await page.getByTestId("effort-selector").selectOption("high");
+    await page.getByTestId("prompt-input").fill("Verify the entire workspace end-to-end");
+    await page.getByTestId("send-btn").click();
+
+    await expect(page.getByTestId("message-persistent-tag").first()).toContainText(
+      "Persistent · 16,384 max",
+      { timeout: 5000 }
+    );
+    await expect(page.getByTestId("message-assistant").first()).toContainText(
+      "max output budget: 16384 tokens, 2x"
+    );
+
+    // Wire payload verified: persistent_mode: true and doubled max_tokens: 16384
+    expect(seenPayloads.length).toBeGreaterThanOrEqual(1);
+    expect(seenPayloads[0]).toMatchObject({
+      persistent_mode: true,
+      max_tokens: 16384,
+      reasoning_effort: "high",
+    });
+
+    // Active chat header project pill must stay on a single line (no 2-line wrap)
+    const pillHeight = await page
+      .getByTestId("chat-project-pill")
+      .evaluate((el) => el.getBoundingClientRect().height);
+    expect(pillHeight).toBeLessThan(28);
+
+    // Persistence across reload
+    await page.reload();
+    await expect(page.getByTestId("persistent-toggle")).toHaveAttribute("aria-pressed", "true");
+
+    // /persistent slash command toggles Persistent Mode back off
+    await page.getByTestId("prompt-input").fill("/persistent");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("persistent-toggle")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByTestId("message-assistant").last()).toContainText(
+      "Persistent Mode disabled"
     );
   });
 });

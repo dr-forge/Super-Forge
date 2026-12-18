@@ -26,12 +26,13 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] Local runtime adapters (`LocalRuntimeManager` for Ollama & `llama.cpp`) and SSE streaming chat with `AbortController` cancel & EOF flush
 - [x] Local **Scheduled Routines** engine (inspired by Claude Routines & Codex Automations) with Decision Model safety review, run history, and Artifact Canvas report generation
 - [x] End-to-end **4-Level Reasoning Effort Control** (`Auto`, `Low`, `Medium`, `High`, `Extra High`) with `DecisionEngine` complexity routing, `/v1/chat/completions` & `/api/decision/route` support, Tauri command bridge, and per-reply effort telemetry
+- [x] End-to-end **Codex-style Persistent Mode** (`∞ Persistent` inline footer toggle + `/persistent` slash command) across `sf-core`, `sf-decision`, `sf-mock-server`, `src-tauri`, and desktop UI — strictly doubling `max_tokens` (2x) across all effort tiers with multi-stage continuation directives and reply telemetry
 - [x] Tauri v2 + React/Vite/TypeScript desktop GUI with Claude-ergonomic layout, original slate-black Super Forge design, 16-bit Silkscreen header, gear Settings icon, Recent Artifacts strip, and `localStorage` persistence
 - [x] Native Linux Tauri v2 release desktop binary (`apps/desktop/src-tauri/target/release/super-forge-desktop`) with embedded frontend & Silkscreen font assets + release workspace binary (`target/release/sf-mock-server`)
 - [x] Pre-v0.1 closed-source harness research (`docs/pre-v0.1-research.md`)
 - [x] GitHub Actions CI workflow (`.github/workflows/ci.yml`)
-- [x] Automated Rust test suite: **41 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [x] Headless Playwright E2E UI test suite: **6 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] Automated Rust test suite: **45 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **7 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 

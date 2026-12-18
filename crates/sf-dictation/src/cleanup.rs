@@ -178,6 +178,7 @@ pub async fn pass_b_llm_polish(
         temperature: Some(0.1),
         max_tokens: Some(256),
         reasoning_effort: None,
+        persistent_mode: false,
     };
 
     let Ok(resp) = provider.complete(req).await else {
@@ -250,6 +251,8 @@ mod tests {
                 prompt_tokens: 5,
                 completion_tokens: 5,
                 reasoning_effort: req.reasoning_effort,
+                persistent_mode: req.persistent_mode,
+                max_tokens_budget: req.max_tokens,
             })
         }
     }

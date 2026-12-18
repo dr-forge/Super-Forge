@@ -111,11 +111,14 @@ export async function routeTaskViaDecisionModel(
   prompt: string,
   availableModels: string[],
   reasoningEffort: ReasoningEffortSetting = "auto",
+  persistentMode = false,
   signal?: AbortSignal
 ): Promise<{
   target_model: string;
   slot: string;
   reasoning_effort?: ReasoningEffort;
+  persistent_mode?: boolean;
+  max_tokens?: number;
   rationale: string;
 }> {
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
@@ -125,6 +128,7 @@ export async function routeTaskViaDecisionModel(
     body: JSON.stringify({
       model: decisionModelId,
       reasoning_effort: reasoningEffort,
+      persistent_mode: persistentMode,
       messages: [
         {
           role: "system",
@@ -151,6 +155,8 @@ function processSseLine(
     model: string;
     totalTokens: number;
     reasoningEffort?: ReasoningEffort;
+    persistentMode?: boolean;
+    maxTokens?: number;
   },
   onToken: (delta: string) => void
 ) {
@@ -163,6 +169,12 @@ function processSseLine(
     if (parsed.model) state.model = parsed.model;
     if (parsed.reasoning_effort) {
       state.reasoningEffort = parsed.reasoning_effort as ReasoningEffort;
+    }
+    if (typeof parsed.persistent_mode === "boolean") {
+      state.persistentMode = parsed.persistent_mode;
+    }
+    if (typeof parsed.max_tokens === "number") {
+      state.maxTokens = parsed.max_tokens;
     }
     const delta = parsed?.choices?.[0]?.delta?.content;
     if (typeof delta === "string" && delta.length > 0) {
@@ -182,13 +194,28 @@ export async function streamChatCompletion(
   prompt: string,
   onToken: (delta: string) => void,
   reasoningEffort: ReasoningEffortSetting = "auto",
+  persistentMode = false,
+  maxTokens?: number,
   signal?: AbortSignal
 ): Promise<{
   content: string;
   model: string;
   totalTokens: number;
   reasoningEffort?: ReasoningEffort;
+  persistentMode?: boolean;
+  maxTokens?: number;
 }> {
+  const messages = persistentMode
+    ? [
+        {
+          role: "system",
+          content:
+            "You are in Persistent Mode for this session. Keep working across stages without stopping at a first partial pass: verify your results, close open loops, and continue until the user's stop condition is satisfied.",
+        },
+        { role: "user", content: prompt },
+      ]
+    : [{ role: "user", content: prompt }];
+
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -197,7 +224,9 @@ export async function streamChatCompletion(
       model: modelId,
       stream: true,
       reasoning_effort: reasoningEffort,
-      messages: [{ role: "user", content: prompt }],
+      persistent_mode: persistentMode,
+      ...(typeof maxTokens === "number" ? { max_tokens: maxTokens } : {}),
+      messages,
     }),
   });
   if (!res.ok) throw new Error(`Chat completion failed: ${res.status}`);
@@ -211,6 +240,12 @@ export async function streamChatCompletion(
       model: data?.model ?? modelId,
       totalTokens: data?.usage?.total_tokens ?? 32,
       reasoningEffort: data?.reasoning_effort as ReasoningEffort | undefined,
+      persistentMode:
+        typeof data?.persistent_mode === "boolean"
+          ? data.persistent_mode
+          : persistentMode,
+      maxTokens:
+        typeof data?.max_tokens === "number" ? data.max_tokens : maxTokens,
     };
   }
 
@@ -222,7 +257,15 @@ export async function streamChatCompletion(
     model: string;
     totalTokens: number;
     reasoningEffort?: ReasoningEffort;
-  } = { assembled: "", model: modelId, totalTokens: 0 };
+    persistentMode?: boolean;
+    maxTokens?: number;
+  } = {
+    assembled: "",
+    model: modelId,
+    totalTokens: 0,
+    persistentMode,
+    maxTokens,
+  };
 
   try {
     while (true) {
@@ -254,6 +297,8 @@ export async function streamChatCompletion(
     totalTokens:
       state.totalTokens || Math.max(24, state.assembled.split(/\s+/).length + 24),
     reasoningEffort: state.reasoningEffort,
+    persistentMode: state.persistentMode,
+    maxTokens: state.maxTokens,
   };
 }
 

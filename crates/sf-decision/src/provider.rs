@@ -41,6 +41,8 @@ pub struct CompletionRequest {
     pub max_tokens: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub persistent_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,6 +53,10 @@ pub struct CompletionResponse {
     pub completion_tokens: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    pub persistent_mode: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_tokens_budget: Option<u32>,
 }
 
 #[async_trait]
@@ -99,6 +105,10 @@ struct OpenAiResponse {
     usage: Option<OpenAiUsage>,
     #[serde(default)]
     reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    persistent_mode: bool,
+    #[serde(default)]
+    max_tokens: Option<u32>,
 }
 
 #[async_trait]
@@ -142,6 +152,8 @@ impl ModelProvider for OpenAiCompatProvider {
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
             reasoning_effort: parsed.reasoning_effort.or(req.reasoning_effort),
+            persistent_mode: parsed.persistent_mode || req.persistent_mode,
+            max_tokens_budget: parsed.max_tokens.or(req.max_tokens),
         })
     }
 }

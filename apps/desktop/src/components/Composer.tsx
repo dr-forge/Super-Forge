@@ -17,6 +17,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/branch", description: "Fork the current conversation into a new branch" },
   { command: "/checkpoint", description: "Save a rewind checkpoint at the current message" },
   { command: "/rewind", description: "Rewind to the most recent saved checkpoint" },
+  { command: "/persistent", description: "Toggle Persistent Mode (2x max output tokens)" },
   { command: "/scheduled", description: "Open local Scheduled Routines" },
   { command: "/settings", description: "Open Settings" },
 ];
@@ -41,6 +42,8 @@ interface ComposerProps {
   availableModels: ModelRef[];
   reasoningEffort: ReasoningEffortSetting;
   onChangeReasoningEffort: (effort: ReasoningEffortSetting) => void;
+  persistentMode: boolean;
+  onTogglePersistentMode: () => void;
   projects: ProjectItem[];
   activeProjectId: string;
   onChangeProject: (projectId: string) => void;
@@ -66,6 +69,8 @@ export function Composer({
   availableModels,
   reasoningEffort,
   onChangeReasoningEffort,
+  persistentMode,
+  onTogglePersistentMode,
   projects,
   activeProjectId,
   onChangeProject,
@@ -234,60 +239,121 @@ export function Composer({
         </div>
       </div>
 
-      {/* Directly below composer card: Project/folder selector left, inline Model Switcher + effort right */}
+      {/* Directly below composer card: understated borderless inline controls */}
       <div className="composer-below-bar" data-testid="composer-below-bar">
         <div className="composer-below-left">
-          <select
-            className="below-select"
-            aria-label="Project or folder"
-            value={activeProjectId}
-            onChange={(e) => onChangeProject(e.target.value)}
-            data-testid="project-selector"
-          >
-            {projects.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          <div className="below-control-wrap">
+            <svg
+              className="below-leading-icon"
+              width="13"
+              height="13"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.8"
+              aria-hidden="true"
+            >
+              <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z" />
+            </svg>
+            <select
+              className="below-select below-select--with-icon"
+              aria-label="Project or folder"
+              value={activeProjectId}
+              onChange={(e) => onChangeProject(e.target.value)}
+              data-testid="project-selector"
+            >
+              {projects.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <svg
+              className="below-chevron"
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </div>
         </div>
 
         <div className="composer-below-right">
-          <select
-            className="model-switcher-select"
-            aria-label="Select model"
-            value={selectedModelValue}
-            onChange={(e) => onChangeModelValue(e.target.value)}
-            data-testid="model-switcher"
-          >
-            <option value="auto_delegate">Auto-Delegate</option>
-            {availableModels.map((m) => (
-              <option key={m.id} value={m.id}>
-                {m.displayName}
-              </option>
-            ))}
-          </select>
+          <div className="below-control-wrap">
+            <select
+              className="below-select"
+              aria-label="Select model"
+              value={selectedModelValue}
+              onChange={(e) => onChangeModelValue(e.target.value)}
+              data-testid="model-switcher"
+            >
+              <option value="auto_delegate">Auto-Delegate</option>
+              {availableModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.displayName}
+                </option>
+              ))}
+            </select>
+            <svg
+              className="below-chevron"
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </div>
 
-          <select
-            className="effort-select"
-            aria-label="Reasoning effort"
-            value={reasoningEffort}
-            onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffortSetting)}
-            title="Reasoning effort level"
-            data-testid="effort-selector"
-          >
-            <option value="auto">Effort: Auto</option>
-            <option value="low">Low</option>
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-            <option value="extra_high">Extra High</option>
-          </select>
+          <div className="below-control-wrap">
+            <select
+              className="below-select"
+              aria-label="Reasoning effort"
+              value={reasoningEffort}
+              onChange={(e) => onChangeReasoningEffort(e.target.value as ReasoningEffortSetting)}
+              title="Reasoning effort level"
+              data-testid="effort-selector"
+            >
+              <option value="auto">Auto</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+              <option value="extra_high">Extra High</option>
+            </select>
+            <svg
+              className="below-chevron"
+              width="11"
+              height="11"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <polyline points="6 9 12 15 18 9" />
+            </svg>
+          </div>
 
-          {selectedModelValue === "auto_delegate" && (
-            <span className="auto-badge" data-testid="auto-badge">
-              Auto
-            </span>
-          )}
+          <button
+            type="button"
+            className={`below-toggle-btn ${persistentMode ? "active" : ""}`}
+            onClick={onTogglePersistentMode}
+            aria-pressed={persistentMode}
+            title="Persistent Mode: keep verifying across stages with 2x maximum output tokens"
+            data-testid="persistent-toggle"
+          >
+            <span className="below-infinity" aria-hidden="true">∞</span>
+            <span>Persistent</span>
+            {persistentMode && <span className="below-toggle-hint">2x</span>}
+          </button>
         </div>
       </div>
     </div>

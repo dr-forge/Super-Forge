@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
-use sf_core::{ReasoningEffort, ReasoningEffortSetting, SlotKind};
+use sf_core::{
+    effective_max_output_tokens, ReasoningEffort, ReasoningEffortSetting, SlotKind,
+    PERSISTENT_MODE_SYSTEM_DIRECTIVE,
+};
 use sf_models::Recommendation;
 use thiserror::Error;
 
@@ -82,12 +85,45 @@ pub fn resolve_reasoning_effort(prompt: &str, setting: ReasoningEffortSetting) -
         .unwrap_or_else(|| infer_reasoning_effort(prompt))
 }
 
+/// Applies reasoning effort and Persistent Mode semantics to a completion request:
+/// - Resolves the baseline max_tokens (explicit or effort-tier default)
+/// - Strictly doubles max_tokens when persistent_mode is enabled
+/// - Idempotently injects PERSISTENT_MODE_SYSTEM_DIRECTIVE when persistent_mode is enabled
+pub fn prepare_completion_request(
+    mut req: CompletionRequest,
+    effort: ReasoningEffort,
+    persistent_mode: bool,
+) -> CompletionRequest {
+    let base_max_tokens = req
+        .max_tokens
+        .unwrap_or_else(|| effort.default_max_output_tokens());
+    req.reasoning_effort = Some(effort);
+    req.persistent_mode = persistent_mode;
+    req.max_tokens = Some(effective_max_output_tokens(base_max_tokens, persistent_mode));
+
+    if persistent_mode {
+        let already_present = req
+            .messages
+            .iter()
+            .any(|m| m.role == "system" && m.content.contains("Persistent Mode"));
+        if !already_present {
+            req.messages
+                .insert(0, ChatMessage::system(PERSISTENT_MODE_SYSTEM_DIRECTIVE));
+        }
+    }
+    req
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteDecision {
     pub target_model: String,
     pub slot: SlotKind,
     #[serde(default = "default_route_effort")]
     pub reasoning_effort: ReasoningEffort,
+    #[serde(default)]
+    pub persistent_mode: bool,
+    #[serde(default)]
+    pub max_tokens: u32,
     pub rationale: String,
 }
 
@@ -141,6 +177,17 @@ impl<P: ModelProvider> DecisionEngine<P> {
         available_models: &[String],
         effort_setting: ReasoningEffortSetting,
     ) -> Result<RouteDecision, DecisionError> {
+        self.route_task_with_options(prompt, available_models, effort_setting, false)
+            .await
+    }
+
+    pub async fn route_task_with_options(
+        &self,
+        prompt: &str,
+        available_models: &[String],
+        effort_setting: ReasoningEffortSetting,
+        persistent_mode: bool,
+    ) -> Result<RouteDecision, DecisionError> {
         if available_models.is_empty() {
             return Err(DecisionError::NoCandidates);
         }
@@ -163,6 +210,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 temperature: Some(0.0),
                 max_tokens: Some(160),
                 reasoning_effort: Some(ReasoningEffort::Low),
+                persistent_mode: false,
             })
             .await?;
 
@@ -173,14 +221,25 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 } else if !resp.content.contains("reasoning_effort") {
                     parsed.reasoning_effort = inferred_effort;
                 }
+                parsed.persistent_mode = persistent_mode;
+                parsed.max_tokens = effective_max_output_tokens(
+                    parsed.reasoning_effort.default_max_output_tokens(),
+                    persistent_mode,
+                );
                 return Ok(parsed);
             }
         }
 
+        let resolved_effort = effort_setting.explicit().unwrap_or(inferred_effort);
         Ok(RouteDecision {
             target_model: available_models[0].clone(),
             slot: SlotKind::DefaultChat,
-            reasoning_effort: effort_setting.explicit().unwrap_or(inferred_effort),
+            reasoning_effort: resolved_effort,
+            persistent_mode,
+            max_tokens: effective_max_output_tokens(
+                resolved_effort.default_max_output_tokens(),
+                persistent_mode,
+            ),
             rationale: "Fallback to primary available model".into(),
         })
     }
@@ -210,6 +269,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 temperature: Some(0.1),
                 max_tokens: Some(120),
                 reasoning_effort: Some(ReasoningEffort::Low),
+                persistent_mode: false,
             })
             .await?;
 
@@ -241,6 +301,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 temperature: Some(0.0),
                 max_tokens: Some(160),
                 reasoning_effort: Some(ReasoningEffort::Low),
+                persistent_mode: false,
             })
             .await?;
 
@@ -280,6 +341,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 temperature: Some(0.0),
                 max_tokens: Some(128),
                 reasoning_effort: Some(ReasoningEffort::Low),
+                persistent_mode: false,
             })
             .await?;
 
@@ -386,6 +448,8 @@ mod tests {
                 prompt_tokens: 10,
                 completion_tokens: 10,
                 reasoning_effort: req.reasoning_effort,
+                persistent_mode: req.persistent_mode,
+                max_tokens_budget: req.max_tokens,
             })
         }
     }
@@ -546,5 +610,75 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(extra_override.reasoning_effort, ReasoningEffort::ExtraHigh);
+    }
+
+    #[test]
+    fn prepare_completion_request_doubles_max_tokens_and_injects_directive_in_persistent_mode() {
+        let base_req = CompletionRequest {
+            model: "qwen2.5-coder-7b-q4".into(),
+            messages: vec![ChatMessage::user("Refactor the auth layer and verify tests")],
+            temperature: Some(0.2),
+            max_tokens: None,
+            reasoning_effort: None,
+            persistent_mode: false,
+        };
+
+        let standard = prepare_completion_request(base_req.clone(), ReasoningEffort::High, false);
+        assert!(!standard.persistent_mode);
+        assert_eq!(standard.max_tokens, Some(8_192));
+        assert_eq!(standard.messages.len(), 1);
+
+        let persistent = prepare_completion_request(base_req, ReasoningEffort::High, true);
+        assert!(persistent.persistent_mode);
+        assert_eq!(persistent.max_tokens, Some(16_384));
+        assert_eq!(persistent.messages.len(), 2);
+        assert_eq!(persistent.messages[0].role, "system");
+        assert!(persistent.messages[0].content.contains("Persistent Mode"));
+
+        // Calling again does not duplicate the persistent system directive
+        let deduped = prepare_completion_request(
+            CompletionRequest {
+                max_tokens: Some(4_096),
+                ..persistent
+            },
+            ReasoningEffort::Medium,
+            true,
+        );
+        assert_eq!(deduped.max_tokens, Some(8_192));
+        assert_eq!(
+            deduped
+                .messages
+                .iter()
+                .filter(|m| m.content.contains("Persistent Mode"))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn route_task_with_options_doubles_token_budget_when_persistent() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = DecisionEngine::new(
+            StubProvider {
+                reply: r#"{"target_model":"qwen2.5-coder-7b-q4","slot":"default_chat","reasoning_effort":"high","rationale":"Deep code task"}"#.into(),
+                calls,
+            },
+            "qwen2.5-1.5b",
+        );
+
+        let models = vec!["qwen2.5-coder-7b-q4".into()];
+        let standard = engine
+            .route_task_with_options("Fix race condition", &models, ReasoningEffortSetting::High, false)
+            .await
+            .unwrap();
+        assert!(!standard.persistent_mode);
+        assert_eq!(standard.max_tokens, 8_192);
+
+        let persistent = engine
+            .route_task_with_options("Fix race condition", &models, ReasoningEffortSetting::High, true)
+            .await
+            .unwrap();
+        assert!(persistent.persistent_mode);
+        assert_eq!(persistent.max_tokens, 16_384);
     }
 }

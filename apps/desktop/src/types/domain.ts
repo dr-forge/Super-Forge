@@ -11,6 +11,26 @@ export const REASONING_EFFORT_LABELS: Record<ReasoningEffortSetting, string> = {
   high: "High",
   extra_high: "Extra High",
 };
+
+export const BASE_MAX_OUTPUT_TOKENS: Record<ReasoningEffort, number> = {
+  low: 2048,
+  medium: 4096,
+  high: 8192,
+  extra_high: 16384,
+};
+
+export const DEFAULT_BASE_MAX_OUTPUT_TOKENS = 4096;
+
+export function effectiveMaxOutputTokens(
+  effort: ReasoningEffortSetting,
+  persistentMode: boolean
+): number {
+  const base =
+    effort === "auto"
+      ? DEFAULT_BASE_MAX_OUTPUT_TOKENS
+      : BASE_MAX_OUTPUT_TOKENS[effort];
+  return persistentMode ? base * 2 : base;
+}
 export type CatalogSlot = "chat" | "decision" | "stt" | "tts" | "multimodal";
 export type PreferencePriority = "balanced" | "speed" | "quality" | "low_memory";
 export type DictationStyle = "Polished" | "Casual" | "Formal" | "Verbatim";
@@ -95,6 +115,8 @@ export interface ChatMessageItem {
   routedVia?: string;
   reasoningEffort?: ReasoningEffort;
   reasoningEffortAuto?: boolean;
+  persistentMode?: boolean;
+  maxTokensBudget?: number;
   artifactCode?: string;
   artifactTitle?: string;
   streaming?: boolean;

@@ -28,6 +28,68 @@ impl ReasoningEffort {
             Self::ExtraHigh => "Extra High",
         }
     }
+
+    /// Baseline single-pass maximum output token budget for this reasoning effort tier.
+    pub fn default_max_output_tokens(&self) -> u32 {
+        match self {
+            Self::Low => 2_048,
+            Self::Medium => 4_096,
+            Self::High => 8_192,
+            Self::ExtraHigh => 16_384,
+        }
+    }
+}
+
+pub const DEFAULT_MAX_OUTPUT_TOKENS: u32 = 4_096;
+pub const PERSISTENT_MODE_TOKEN_MULTIPLIER: u32 = 2;
+pub const PERSISTENT_MODE_DEFAULT_MAX_CONTINUATIONS: u8 = 8;
+pub const PERSISTENT_MODE_SYSTEM_DIRECTIVE: &str = "You are in Persistent Mode for this session. Keep working across stages without stopping at a first partial pass: verify your results, close open loops, and continue until the user's stop condition is satisfied.";
+
+/// Codex-inspired persistent execution configuration for multi-stage autonomous turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersistentModeConfig {
+    pub enabled: bool,
+    pub max_continuations: u8,
+    pub auto_verify: bool,
+}
+
+impl Default for PersistentModeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            max_continuations: PERSISTENT_MODE_DEFAULT_MAX_CONTINUATIONS,
+            auto_verify: true,
+        }
+    }
+}
+
+impl PersistentModeConfig {
+    pub fn active() -> Self {
+        Self {
+            enabled: true,
+            ..Self::default()
+        }
+    }
+
+    /// Returns the effective maximum output token budget:
+    /// strictly doubled (base * 2, saturating on overflow) when Persistent Mode is enabled,
+    /// and unchanged (base) when disabled.
+    pub fn effective_max_output_tokens(&self, base_max_tokens: u32) -> u32 {
+        effective_max_output_tokens(base_max_tokens, self.enabled)
+    }
+
+    pub fn effective_max_tokens_for_effort(&self, effort: ReasoningEffort) -> u32 {
+        self.effective_max_output_tokens(effort.default_max_output_tokens())
+    }
+}
+
+/// Strictly doubles base_max_tokens when persistent_mode is enabled.
+pub fn effective_max_output_tokens(base_max_tokens: u32, persistent_mode: bool) -> u32 {
+    if persistent_mode {
+        base_max_tokens.saturating_mul(PERSISTENT_MODE_TOKEN_MULTIPLIER)
+    } else {
+        base_max_tokens
+    }
 }
 
 /// User-selected reasoning effort preference: explicit tier or Auto-Delegate routing.
@@ -236,5 +298,29 @@ mod tests {
             ReasoningEffortSetting::ExtraHigh.explicit(),
             Some(ReasoningEffort::ExtraHigh)
         );
+    }
+
+    #[test]
+    fn persistent_mode_strictly_doubles_max_output_tokens_for_all_efforts() {
+        let standard = PersistentModeConfig::default();
+        let persistent = PersistentModeConfig::active();
+
+        for effort in [
+            ReasoningEffort::Low,
+            ReasoningEffort::Medium,
+            ReasoningEffort::High,
+            ReasoningEffort::ExtraHigh,
+        ] {
+            let base = effort.default_max_output_tokens();
+            assert_eq!(standard.effective_max_tokens_for_effort(effort), base);
+            assert_eq!(persistent.effective_max_tokens_for_effort(effort), base * 2);
+            assert_eq!(effective_max_output_tokens(base, false), base);
+            assert_eq!(effective_max_output_tokens(base, true), base * 2);
+        }
+
+        // Custom base token budget & overflow saturation
+        assert_eq!(effective_max_output_tokens(3_000, false), 3_000);
+        assert_eq!(effective_max_output_tokens(3_000, true), 6_000);
+        assert_eq!(effective_max_output_tokens(u32::MAX, true), u32::MAX);
     }
 }

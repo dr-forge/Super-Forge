@@ -18,9 +18,9 @@ use bytes::Bytes;
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sf_core::{
-    default_mcp_plugins, evaluate_routine_prompt_safety, ReasoningEffort, ReasoningEffortSetting,
-    RoutineArtifact, RoutineCadence, RoutineRegistry, RoutineRun, RoutineRunStatus,
-    RoutineSafetyPolicy, WorkspaceRules,
+    default_mcp_plugins, effective_max_output_tokens, evaluate_routine_prompt_safety,
+    ReasoningEffort, ReasoningEffortSetting, RoutineArtifact, RoutineCadence, RoutineRegistry,
+    RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, WorkspaceRules,
 };
 use sf_decision::{infer_reasoning_effort, resolve_reasoning_effort};
 use sf_dictation::pass_a_deterministic;
@@ -117,6 +117,12 @@ struct ChatReq {
     stream: bool,
     #[serde(default)]
     reasoning_effort: Option<ReasoningEffortSetting>,
+    #[serde(default)]
+    persistent_mode: bool,
+    #[serde(default)]
+    max_tokens: Option<u32>,
+    #[serde(default)]
+    base_max_tokens: Option<u32>,
 }
 
 fn extract_user_prompt(messages: &[ChatReqMessage]) -> &str {
@@ -170,6 +176,10 @@ struct DecisionRouteReq {
     available_models: Option<Vec<String>>,
     #[serde(default)]
     reasoning_effort: ReasoningEffortSetting,
+    #[serde(default)]
+    persistent_mode: bool,
+    #[serde(default)]
+    base_max_tokens: Option<u32>,
 }
 
 async fn api_decision_route(Json(req): Json<DecisionRouteReq>) -> Json<serde_json::Value> {
@@ -178,10 +188,17 @@ async fn api_decision_route(Json(req): Json<DecisionRouteReq>) -> Json<serde_jso
         req.available_models.as_deref(),
         req.reasoning_effort,
     );
+    let base_max_tokens = req
+        .base_max_tokens
+        .unwrap_or_else(|| effort.default_max_output_tokens());
+    let max_tokens = effective_max_output_tokens(base_max_tokens, req.persistent_mode);
     Json(serde_json::json!({
         "target_model": target,
         "slot": slot,
         "reasoning_effort": effort,
+        "persistent_mode": req.persistent_mode,
+        "base_max_tokens": base_max_tokens,
+        "max_tokens": max_tokens,
         "rationale": rationale
     }))
 }
@@ -190,6 +207,8 @@ fn generate_mock_content(
     model: &str,
     messages: &[ChatReqMessage],
     effort_setting: ReasoningEffortSetting,
+    persistent_mode: bool,
+    effective_max_tokens: u32,
 ) -> String {
     let sys = messages
         .iter()
@@ -210,10 +229,14 @@ fn generate_mock_content(
             .map(|s| s.trim())
             .unwrap_or(user);
         let (target, slot, effort, rationale) = route_mock_task(task_text, None, effort_setting);
+        let routed_max_tokens =
+            effective_max_output_tokens(effort.default_max_output_tokens(), persistent_mode);
         serde_json::json!({
             "target_model": target,
             "slot": slot,
             "reasoning_effort": effort,
+            "persistent_mode": persistent_mode,
+            "max_tokens": routed_max_tokens,
             "rationale": rationale
         })
         .to_string()
@@ -246,6 +269,13 @@ fn generate_mock_content(
         format!(
             "Generated artifact for your request: \"{}\"\n\n```tsx\nexport function StatusCard() {{\n  return <div>Super Forge Ready</div>;\n}}\n```",
             user.trim()
+        )
+    } else if persistent_mode {
+        format!(
+            "[{} · Persistent] Verified request: \"{}\" across continuation passes (max output budget: {} tokens, 2x). All workspace checks are green.",
+            model,
+            user.trim(),
+            effective_max_tokens
         )
     } else {
         format!(
@@ -280,7 +310,22 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
     let effective_effort = effort_setting
         .explicit()
         .unwrap_or_else(|| infer_reasoning_effort(user_prompt));
-    let content = generate_mock_content(&req.model, &req.messages, effort_setting);
+    let base_max_tokens = req
+        .base_max_tokens
+        .unwrap_or_else(|| effective_effort.default_max_output_tokens());
+    let doubled_floor = effective_max_output_tokens(base_max_tokens, req.persistent_mode);
+    let effective_max_tokens = match req.max_tokens {
+        Some(explicit) if req.persistent_mode => explicit.max(doubled_floor),
+        Some(explicit) => explicit,
+        None => doubled_floor,
+    };
+    let content = generate_mock_content(
+        &req.model,
+        &req.messages,
+        effort_setting,
+        req.persistent_mode,
+        effective_max_tokens,
+    );
     let completion_tokens = content.split_whitespace().count().max(1);
     let prompt_tokens = 24usize;
     let total_tokens = prompt_tokens + completion_tokens;
@@ -296,6 +341,8 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
                     "object": "chat.completion.chunk",
                     "model": model,
                     "reasoning_effort": effective_effort,
+                    "persistent_mode": req.persistent_mode,
+                    "max_tokens": effective_max_tokens,
                     "choices": [{
                         "index": 0,
                         "delta": { "content": delta },
@@ -311,6 +358,8 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
             "object": "chat.completion.chunk",
             "model": req.model,
             "reasoning_effort": effective_effort,
+            "persistent_mode": req.persistent_mode,
+            "max_tokens": effective_max_tokens,
             "choices": [{
                 "index": 0,
                 "delta": {},
@@ -333,6 +382,8 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
         "object": "chat.completion",
         "model": req.model,
         "reasoning_effort": effective_effort,
+        "persistent_mode": req.persistent_mode,
+        "max_tokens": effective_max_tokens,
         "choices": [{
             "index": 0,
             "message": { "role": "assistant", "content": content },
@@ -921,5 +972,90 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(override_route["reasoning_effort"], "high");
+        assert_eq!(override_route["persistent_mode"], false);
+        assert_eq!(override_route["max_tokens"], 8_192);
+    }
+
+    #[tokio::test]
+    async fn persistent_mode_doubles_max_tokens_in_completions_sse_and_decision_route() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        // Standard (non-persistent) High effort -> 8,192 max_tokens (1x)
+        let standard_resp: serde_json::Value = client
+            .post(format!("{base_url}/v1/chat/completions"))
+            .json(&serde_json::json!({
+                "model": "qwen2.5-coder-7b-q4",
+                "reasoning_effort": "high",
+                "persistent_mode": false,
+                "messages": [{ "role": "user", "content": "Audit the queue worker" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(standard_resp["persistent_mode"], false);
+        assert_eq!(standard_resp["max_tokens"], 8_192);
+
+        // Persistent High effort -> 16,384 max_tokens (2x) + persistent continuation copy
+        let persistent_resp: serde_json::Value = client
+            .post(format!("{base_url}/v1/chat/completions"))
+            .json(&serde_json::json!({
+                "model": "qwen2.5-coder-7b-q4",
+                "reasoning_effort": "high",
+                "persistent_mode": true,
+                "messages": [{ "role": "user", "content": "Audit the queue worker" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(persistent_resp["persistent_mode"], true);
+        assert_eq!(persistent_resp["max_tokens"], 16_384);
+        assert!(persistent_resp["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap()
+            .contains("Persistent"));
+
+        // SSE streaming with Persistent Medium -> 8,192 max_tokens (2x of 4,096)
+        let sse_text = client
+            .post(format!("{base_url}/v1/chat/completions"))
+            .json(&serde_json::json!({
+                "model": "qwen2.5-coder-7b-q4",
+                "stream": true,
+                "reasoning_effort": "medium",
+                "persistent_mode": true,
+                "messages": [{ "role": "user", "content": "Keep verifying tests until green" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(sse_text.contains("\"persistent_mode\":true"));
+        assert!(sse_text.contains("\"max_tokens\":8192"));
+
+        // /api/decision/route with Persistent ExtraHigh -> 32,768 max_tokens (2x of 16,384)
+        let route_resp: serde_json::Value = client
+            .post(format!("{base_url}/api/decision/route"))
+            .json(&serde_json::json!({
+                "prompt": "Full architecture migration",
+                "reasoning_effort": "extra_high",
+                "persistent_mode": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(route_resp["persistent_mode"], true);
+        assert_eq!(route_resp["base_max_tokens"], 16_384);
+        assert_eq!(route_resp["max_tokens"], 32_768);
     }
 }

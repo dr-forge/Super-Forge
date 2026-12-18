@@ -12,6 +12,8 @@ pub use routines::{
 pub use rules::{default_mcp_plugins, McpPlugin, WorkspaceRules};
 pub use session::{ChatSession, Checkpoint, MessageNode, Role, SessionError};
 pub use slots::{
-    DefaultChatSlot, ModelRef, ModelSlotsConfig, ProviderKind, ReasoningEffort,
-    ReasoningEffortSetting, SpeechModelRef,
+    effective_max_output_tokens, DefaultChatSlot, ModelRef, ModelSlotsConfig,
+    PersistentModeConfig, ProviderKind, ReasoningEffort, ReasoningEffortSetting, SpeechModelRef,
+    DEFAULT_MAX_OUTPUT_TOKENS, PERSISTENT_MODE_DEFAULT_MAX_CONTINUATIONS,
+    PERSISTENT_MODE_SYSTEM_DIRECTIVE, PERSISTENT_MODE_TOKEN_MULTIPLIER,
 };
