@@ -11,4 +11,7 @@ pub use routines::{
 };
 pub use rules::{default_mcp_plugins, McpPlugin, WorkspaceRules};
 pub use session::{ChatSession, Checkpoint, MessageNode, Role, SessionError};
-pub use slots::{DefaultChatSlot, ModelRef, ModelSlotsConfig, ProviderKind, SpeechModelRef};
+pub use slots::{
+    DefaultChatSlot, ModelRef, ModelSlotsConfig, ProviderKind, ReasoningEffort,
+    ReasoningEffortSetting, SpeechModelRef,
+};

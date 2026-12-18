@@ -63,7 +63,7 @@ fn clean_line(line: &str, custom_dictionary: &HashMap<String, String>) -> String
         .collect();
 
     for (idx, token) in raw_tokens.iter().enumerate() {
-        let stripped = token.trim_matches(|c: char| matches!(c, ',' | '.' | ';' | ':'));
+        let stripped = token.trim_matches(|c: char| matches!(c, ',' | '.' | '?' | '!' | ';' | ':'));
         let lower = stripped.to_lowercase();
 
         if matches!(lower.as_str(), "um" | "uh" | "er" | "ah" | "umm" | "uhh") {
@@ -177,6 +177,7 @@ pub async fn pass_b_llm_polish(
         ],
         temperature: Some(0.1),
         max_tokens: Some(256),
+        reasoning_effort: None,
     };
 
     let Ok(resp) = provider.complete(req).await else {
@@ -248,6 +249,7 @@ mod tests {
                 content: self.0.clone(),
                 prompt_tokens: 5,
                 completion_tokens: 5,
+                reasoning_effort: req.reasoning_effort,
             })
         }
     }
@@ -301,5 +303,15 @@ mod tests {
         let raw = "İSTANBUL report comma check status period";
         let cleaned = pass_a_deterministic(raw, &dict);
         assert_eq!(cleaned, "İSTANBUL report, check status.");
+    }
+
+    #[test]
+    fn pass_a_handles_question_and_exclamation_on_dictionary_and_fillers() {
+        let mut dict = HashMap::new();
+        dict.insert("superforge".into(), "Super Forge".into());
+
+        let raw = "um? is superforge? ready for superforge! uh! yes";
+        let cleaned = pass_a_deterministic(raw, &dict);
+        assert_eq!(cleaned, "is Super Forge? ready for Super Forge! yes");
     }
 }

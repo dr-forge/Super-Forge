@@ -18,9 +18,11 @@ use bytes::Bytes;
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sf_core::{
-    default_mcp_plugins, evaluate_routine_prompt_safety, RoutineArtifact, RoutineCadence,
-    RoutineRegistry, RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, WorkspaceRules,
+    default_mcp_plugins, evaluate_routine_prompt_safety, ReasoningEffort, ReasoningEffortSetting,
+    RoutineArtifact, RoutineCadence, RoutineRegistry, RoutineRun, RoutineRunStatus,
+    RoutineSafetyPolicy, WorkspaceRules,
 };
+use sf_decision::{infer_reasoning_effort, resolve_reasoning_effort};
 use sf_dictation::pass_a_deterministic;
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogSlot, PreferencePriority,
@@ -75,6 +77,7 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/routines/{id}", delete(api_delete_routine))
         .route("/api/routines/{id}/toggle", post(api_toggle_routine))
         .route("/api/routines/{id}/run", post(api_run_routine))
+        .route("/api/decision/route", post(api_decision_route))
         .route("/api/workspace/rules", get(api_workspace_rules))
         .layer(cors)
         .with_state(state)
@@ -112,9 +115,82 @@ struct ChatReq {
     messages: Vec<ChatReqMessage>,
     #[serde(default)]
     stream: bool,
+    #[serde(default)]
+    reasoning_effort: Option<ReasoningEffortSetting>,
 }
 
-fn generate_mock_content(model: &str, messages: &[ChatReqMessage]) -> String {
+fn extract_user_prompt(messages: &[ChatReqMessage]) -> &str {
+    messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .unwrap_or("")
+}
+
+fn route_mock_task(
+    prompt: &str,
+    available_models: Option<&[String]>,
+    effort_setting: ReasoningEffortSetting,
+) -> (String, &'static str, ReasoningEffort, &'static str) {
+    let lower = prompt.to_lowercase();
+    let (default_target, slot, rationale) = if lower.contains("image") || lower.contains("video") {
+        (
+            "qwen2.5-omni-7b-q4",
+            "multimodal",
+            "Visual/audio input routed to Multimodal slot",
+        )
+    } else if lower.contains("quick") || lower.contains("classify") {
+        (
+            "qwen2.5-1.5b-decision-q4",
+            "decision",
+            "Low-latency classification routed to Decision slot",
+        )
+    } else {
+        (
+            "qwen2.5-coder-7b-q4",
+            "default_chat",
+            "Engineering & chat task routed to Default Chat slot",
+        )
+    };
+    let target = match available_models {
+        Some(models) if !models.is_empty() && !models.iter().any(|m| m == default_target) => {
+            models[0].clone()
+        }
+        _ => default_target.to_string(),
+    };
+    let effort = resolve_reasoning_effort(prompt, effort_setting);
+    (target, slot, effort, rationale)
+}
+
+#[derive(Deserialize)]
+struct DecisionRouteReq {
+    prompt: String,
+    #[serde(default)]
+    available_models: Option<Vec<String>>,
+    #[serde(default)]
+    reasoning_effort: ReasoningEffortSetting,
+}
+
+async fn api_decision_route(Json(req): Json<DecisionRouteReq>) -> Json<serde_json::Value> {
+    let (target, slot, effort, rationale) = route_mock_task(
+        &req.prompt,
+        req.available_models.as_deref(),
+        req.reasoning_effort,
+    );
+    Json(serde_json::json!({
+        "target_model": target,
+        "slot": slot,
+        "reasoning_effort": effort,
+        "rationale": rationale
+    }))
+}
+
+fn generate_mock_content(
+    model: &str,
+    messages: &[ChatReqMessage],
+    effort_setting: ReasoningEffortSetting,
+) -> String {
     let sys = messages
         .iter()
         .find(|m| m.role == "system")
@@ -128,29 +204,16 @@ fn generate_mock_content(model: &str, messages: &[ChatReqMessage]) -> String {
         .unwrap_or("");
 
     if sys.contains("ROUTE_TASK") {
-        let lower = user.to_lowercase();
-        let (target, slot, rationale) = if lower.contains("image") || lower.contains("video") {
-            (
-                "qwen2.5-omni-7b-q4",
-                "multimodal",
-                "Visual/audio input routed to Multimodal slot",
-            )
-        } else if lower.contains("quick") || lower.contains("classify") {
-            (
-                "qwen2.5-1.5b-decision-q4",
-                "decision",
-                "Low-latency classification routed to Decision slot",
-            )
-        } else {
-            (
-                "qwen2.5-coder-7b-q4",
-                "default_chat",
-                "Engineering & chat task routed to Default Chat slot",
-            )
-        };
+        let task_text = user
+            .split("User task:")
+            .nth(1)
+            .map(|s| s.trim())
+            .unwrap_or(user);
+        let (target, slot, effort, rationale) = route_mock_task(task_text, None, effort_setting);
         serde_json::json!({
             "target_model": target,
             "slot": slot,
+            "reasoning_effort": effort,
             "rationale": rationale
         })
         .to_string()
@@ -212,7 +275,12 @@ fn chunk_content_for_sse(content: &str) -> Vec<String> {
 }
 
 async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
-    let content = generate_mock_content(&req.model, &req.messages);
+    let effort_setting = req.reasoning_effort.unwrap_or(ReasoningEffortSetting::Auto);
+    let user_prompt = extract_user_prompt(&req.messages);
+    let effective_effort = effort_setting
+        .explicit()
+        .unwrap_or_else(|| infer_reasoning_effort(user_prompt));
+    let content = generate_mock_content(&req.model, &req.messages, effort_setting);
     let completion_tokens = content.split_whitespace().count().max(1);
     let prompt_tokens = 24usize;
     let total_tokens = prompt_tokens + completion_tokens;
@@ -227,6 +295,7 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
                     "id": "chatcmpl-sf-mock-001",
                     "object": "chat.completion.chunk",
                     "model": model,
+                    "reasoning_effort": effective_effort,
                     "choices": [{
                         "index": 0,
                         "delta": { "content": delta },
@@ -241,6 +310,7 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
             "id": "chatcmpl-sf-mock-001",
             "object": "chat.completion.chunk",
             "model": req.model,
+            "reasoning_effort": effective_effort,
             "choices": [{
                 "index": 0,
                 "delta": {},
@@ -262,6 +332,7 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
         "id": "chatcmpl-sf-mock-001",
         "object": "chat.completion",
         "model": req.model,
+        "reasoning_effort": effective_effort,
         "choices": [{
             "index": 0,
             "message": { "role": "assistant", "content": content },
@@ -782,5 +853,73 @@ mod tests {
             .unwrap()
             .status();
         assert_eq!(del_status, StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn chat_completions_and_decision_route_echo_reasoning_effort() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        // JSON response with explicit ExtraHigh override
+        let json_resp: serde_json::Value = client
+            .post(format!("{base_url}/v1/chat/completions"))
+            .json(&serde_json::json!({
+                "model": "qwen2.5-coder-7b-q4",
+                "reasoning_effort": "extra_high",
+                "messages": [{ "role": "user", "content": "hi" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(json_resp["reasoning_effort"], "extra_high");
+
+        // SSE response with Auto effort on complex prompt -> extra_high
+        let sse_text = client
+            .post(format!("{base_url}/v1/chat/completions"))
+            .json(&serde_json::json!({
+                "model": "qwen2.5-coder-7b-q4",
+                "stream": true,
+                "reasoning_effort": "auto",
+                "messages": [{ "role": "user", "content": "Perform a security audit and architecture refactor" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(sse_text.contains("\"reasoning_effort\":\"extra_high\""));
+
+        // /api/decision/route respects Auto and explicit override
+        let auto_route: serde_json::Value = client
+            .post(format!("{base_url}/api/decision/route"))
+            .json(&serde_json::json!({
+                "prompt": "quick classify this issue",
+                "reasoning_effort": "auto"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(auto_route["reasoning_effort"], "low");
+
+        let override_route: serde_json::Value = client
+            .post(format!("{base_url}/api/decision/route"))
+            .json(&serde_json::json!({
+                "prompt": "quick classify this issue",
+                "reasoning_effort": "high"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(override_route["reasoning_effort"], "high");
     }
 }

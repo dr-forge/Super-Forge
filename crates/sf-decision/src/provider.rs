@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use sf_core::ReasoningEffort;
 use thiserror::Error;
 
 #[derive(Debug, Error)]
@@ -38,6 +39,8 @@ pub struct CompletionRequest {
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +49,8 @@ pub struct CompletionResponse {
     pub content: String,
     pub prompt_tokens: u32,
     pub completion_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[async_trait]
@@ -92,6 +97,8 @@ struct OpenAiResponse {
     model: Option<String>,
     choices: Vec<OpenAiChoice>,
     usage: Option<OpenAiUsage>,
+    #[serde(default)]
+    reasoning_effort: Option<ReasoningEffort>,
 }
 
 #[async_trait]
@@ -134,6 +141,7 @@ impl ModelProvider for OpenAiCompatProvider {
             content: first.message.content,
             prompt_tokens: usage.prompt_tokens,
             completion_tokens: usage.completion_tokens,
+            reasoning_effort: parsed.reasoning_effort.or(req.reasoning_effort),
         })
     }
 }

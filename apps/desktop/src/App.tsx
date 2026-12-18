@@ -39,7 +39,9 @@ import {
   ModelSlotsConfig,
   PreferencePriority,
   ProjectItem,
+  REASONING_EFFORT_LABELS,
   ReasoningEffort,
+  ReasoningEffortSetting,
   Recommendation,
   RoutineArtifact,
   RoutineCadence,
@@ -186,7 +188,7 @@ interface PersistedState {
   activeProjectId?: string;
   artifacts?: ArtifactItem[];
   slots?: ModelSlotsConfig;
-  reasoningEffort?: ReasoningEffort;
+  reasoningEffort?: ReasoningEffortSetting | string;
   rules?: WorkspaceRulesItem;
 }
 
@@ -258,9 +260,19 @@ export function App() {
       ? persisted.slots.defaultChatModel.id
       : "auto_delegate"
   );
-  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
-    persisted.reasoningEffort ?? "Balanced"
-  );
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffortSetting>(() => {
+    const saved = persisted.reasoningEffort;
+    if (
+      saved === "auto" ||
+      saved === "low" ||
+      saved === "medium" ||
+      saved === "high" ||
+      saved === "extra_high"
+    ) {
+      return saved;
+    }
+    return "auto";
+  });
 
   // Unified Settings modal
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -419,15 +431,19 @@ export function App() {
     [activeSession?.id]
   );
 
-  const handleNewChat = useCallback(() => {
-    stopActiveStream();
-    const next = makeSession("New chat", "main", activeProjectId);
-    setSessions((prev) => [next, ...prev]);
-    setActiveSessionId(next.id);
-    setActiveView("chat");
-    setActiveArtifact(null);
-    setGatingNotice(null);
-  }, [activeProjectId, stopActiveStream]);
+  const handleNewChat = useCallback(
+    (projectIdOverride?: string) => {
+      stopActiveStream();
+      const targetProjectId = projectIdOverride ?? activeProjectId;
+      const next = makeSession("New chat", "main", targetProjectId);
+      setSessions((prev) => [next, ...prev]);
+      setActiveSessionId(next.id);
+      setActiveView("chat");
+      setActiveArtifact(null);
+      setGatingNotice(null);
+    },
+    [activeProjectId, stopActiveStream]
+  );
 
   const handleDeleteSession = useCallback(
     (id: string) => {
@@ -483,29 +499,52 @@ export function App() {
     return true;
   }, [activeSession, updateActiveSession]);
 
-  const handleBranchSession = useCallback(() => {
-    if (!activeSession) return;
-    const branchIndex = sessions.length + 1;
-    const branchName = `branch-${branchIndex}`;
-    const forked: ChatSessionItem = {
-      id: nextUid("chat"),
-      title:
-        activeSession.title === "New chat"
-          ? `Branch ${branchIndex}`
-          : `${activeSession.title} (${branchName})`,
-      branchName,
-      parentBranchName: activeSession.branchName,
-      projectId: activeSession.projectId,
-      pinned: false,
-      updatedAt: nowLabel(),
-      messages: [...activeSession.messages],
-      checkpoints: [...activeSession.checkpoints],
-    };
-    setSessions((prev) => [forked, ...prev]);
-    setActiveSessionId(forked.id);
-    setActiveView("chat");
-    return branchName;
-  }, [activeSession, sessions.length]);
+  const handleBranchSession = useCallback(
+    (systemNote?: string) => {
+      if (!activeSession) return null;
+      const branchIndex = sessions.length + 1;
+      const branchName = `branch-${branchIndex}`;
+      const forkedMessages: ChatMessageItem[] = [...activeSession.messages];
+      if (systemNote) {
+        forkedMessages.push({
+          id: nextUid("sys"),
+          role: "assistant",
+          content: systemNote.replace("{branch}", branchName),
+          modelUsed: "super-forge",
+          timestamp: nowLabel(),
+        });
+      }
+      const forked: ChatSessionItem = {
+        id: nextUid("chat"),
+        title:
+          activeSession.title === "New chat"
+            ? `Branch ${branchIndex}`
+            : `${activeSession.title} (${branchName})`,
+        branchName,
+        parentBranchName: activeSession.branchName,
+        projectId: activeSession.projectId,
+        pinned: false,
+        updatedAt: nowLabel(),
+        messages: forkedMessages,
+        checkpoints: [...activeSession.checkpoints],
+      };
+      setSessions((prev) => [forked, ...prev]);
+      setActiveSessionId(forked.id);
+      setActiveView("chat");
+      return branchName;
+    },
+    [activeSession, sessions.length]
+  );
+
+  const handleChangeProject = useCallback(
+    (projectId: string) => {
+      setActiveProjectId(projectId);
+      if (activeSession) {
+        updateActiveSession((s) => ({ ...s, projectId }));
+      }
+    },
+    [activeSession, updateActiveSession]
+  );
 
   const appendSystemNote = useCallback(
     (content: string) => {
@@ -742,10 +781,7 @@ export function App() {
         return;
       }
       if (cmd === "/branch") {
-        const name = handleBranchSession();
-        if (name) {
-          appendSystemNote(`Branched conversation onto ${name}.`);
-        }
+        handleBranchSession("Branched conversation onto {branch}.");
         return;
       }
     }
@@ -788,6 +824,9 @@ export function App() {
         ? slots.defaultChatModel?.id ?? "qwen2.5-coder-7b-q4"
         : selectedModelValue;
     let routedVia: string | undefined;
+    let resolvedEffort: ReasoningEffort | undefined =
+      reasoningEffort === "auto" ? undefined : reasoningEffort;
+    const effortWasAuto = reasoningEffort === "auto";
 
     const abortController = new AbortController();
     streamAbortRef.current = abortController;
@@ -823,11 +862,15 @@ export function App() {
             slots.decisionModel.id,
             prompt,
             availableChatModels.map((m) => m.id),
+            reasoningEffort,
             abortController.signal
           );
           if (decision?.target_model) {
             targetModelId = decision.target_model;
             routedVia = `Auto-Delegate → ${decision.target_model}`;
+          }
+          if (decision?.reasoning_effort) {
+            resolvedEffort = decision.reasoning_effort;
           }
         } catch (err) {
           if (abortController.signal.aborted) throw err;
@@ -851,6 +894,7 @@ export function App() {
             })
           );
         },
+        reasoningEffort,
         abortController.signal
       );
 
@@ -870,6 +914,8 @@ export function App() {
                     content: result.content,
                     modelUsed: result.model,
                     routedVia,
+                    reasoningEffort: result.reasoningEffort ?? resolvedEffort,
+                    reasoningEffortAuto: effortWasAuto,
                     artifactCode: extracted?.code,
                     artifactTitle: extracted?.title,
                     streaming: false,
@@ -1072,7 +1118,7 @@ export function App() {
               }
               onStartChatInProject={(id) => {
                 setActiveProjectId(id);
-                handleNewChat();
+                handleNewChat(id);
               }}
             />
           )}
@@ -1110,7 +1156,7 @@ export function App() {
                 onChangeReasoningEffort={setReasoningEffort}
                 projects={projects}
                 activeProjectId={activeProjectId}
-                onChangeProject={setActiveProjectId}
+                onChangeProject={handleChangeProject}
                 attachedFiles={attachedFiles}
                 onAttachFile={(f) =>
                   setAttachedFiles((prev) => (prev.includes(f) ? prev : [...prev, f]))
@@ -1168,9 +1214,31 @@ export function App() {
                   {activeSession.branchName !== "main" && (
                     <span className="chat-branch-pill">{activeSession.branchName}</span>
                   )}
-                  <span className="chat-mode-tag">
+                  {(() => {
+                    const scopedProject = projects.find(
+                      (p) => p.id === (activeSession.projectId ?? activeProjectId)
+                    );
+                    return scopedProject ? (
+                      <span
+                        className="chat-project-pill"
+                        title={scopedProject.path}
+                        data-testid="chat-project-pill"
+                      >
+                        {scopedProject.name}
+                      </span>
+                    ) : null;
+                  })()}
+                  <button
+                    type="button"
+                    className="chat-mode-tag"
+                    onClick={() =>
+                      setWorkspaceMode((m) => (m === "chat" ? "code" : "chat"))
+                    }
+                    title="Switch between Chat and Code mode without leaving this thread"
+                    data-testid="chat-mode-toggle"
+                  >
                     {workspaceMode === "code" ? "Code" : "Chat"}
-                  </span>
+                  </button>
                 </div>
                 <div className="chat-header-actions">
                   <button
@@ -1219,6 +1287,16 @@ export function App() {
                           {!msg.routedVia && msg.modelUsed && (
                             <span className="message-tag">{msg.modelUsed}</span>
                           )}
+                          {msg.reasoningEffort && (
+                            <span
+                              className="effort-tag"
+                              data-testid="message-effort-tag"
+                            >
+                              {msg.reasoningEffortAuto
+                                ? `Auto · ${REASONING_EFFORT_LABELS[msg.reasoningEffort]}`
+                                : REASONING_EFFORT_LABELS[msg.reasoningEffort]}
+                            </span>
+                          )}
                           <span className="message-time">{msg.timestamp}</span>
                         </div>
                         <div className="message-content">
@@ -1260,7 +1338,7 @@ export function App() {
                   onChangeReasoningEffort={setReasoningEffort}
                   projects={projects}
                   activeProjectId={activeProjectId}
-                  onChangeProject={setActiveProjectId}
+                  onChangeProject={handleChangeProject}
                   attachedFiles={attachedFiles}
                   onAttachFile={(f) =>
                     setAttachedFiles((prev) => (prev.includes(f) ? prev : [...prev, f]))

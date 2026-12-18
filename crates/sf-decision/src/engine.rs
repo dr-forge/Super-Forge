@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use sf_core::SlotKind;
+use sf_core::{ReasoningEffort, ReasoningEffortSetting, SlotKind};
 use sf_models::Recommendation;
 use thiserror::Error;
 
@@ -13,10 +13,81 @@ pub enum DecisionError {
     NoCandidates,
 }
 
+fn default_route_effort() -> ReasoningEffort {
+    ReasoningEffort::Medium
+}
+
+/// Deterministic complexity heuristic used when Auto-Delegate selects reasoning effort.
+pub fn infer_reasoning_effort(prompt: &str) -> ReasoningEffort {
+    let trimmed = prompt.trim();
+    let lower = trimmed.to_lowercase();
+
+    const EXTRA_HIGH_TERMS: &[&str] = &[
+        "architecture",
+        "refactor",
+        "security audit",
+        "migration",
+        "root cause",
+        "root-cause",
+        "distributed",
+        "multi-crate",
+        "deep analysis",
+        "end-to-end",
+        "redesign",
+    ];
+    if trimmed.len() >= 280 || EXTRA_HIGH_TERMS.iter().any(|t| lower.contains(t)) {
+        return ReasoningEffort::ExtraHigh;
+    }
+
+    const HIGH_TERMS: &[&str] = &[
+        "debug",
+        "implement",
+        "optimize",
+        "benchmark",
+        "concurrency",
+        "async",
+        "regression",
+        "race condition",
+        "review",
+        "trace",
+        "fix",
+        "test",
+    ];
+    if trimmed.len() >= 120 || HIGH_TERMS.iter().any(|t| lower.contains(t)) {
+        return ReasoningEffort::High;
+    }
+
+    const LOW_TERMS: &[&str] = &[
+        "hi",
+        "hello",
+        "thanks",
+        "quick",
+        "classify",
+        "summarize",
+        "typo",
+        "rename",
+        "ping",
+    ];
+    if trimmed.len() <= 60 && LOW_TERMS.iter().any(|t| lower.contains(t)) {
+        return ReasoningEffort::Low;
+    }
+
+    ReasoningEffort::Medium
+}
+
+/// Resolves an explicit effort override or falls back to complexity-based Auto inference.
+pub fn resolve_reasoning_effort(prompt: &str, setting: ReasoningEffortSetting) -> ReasoningEffort {
+    setting
+        .explicit()
+        .unwrap_or_else(|| infer_reasoning_effort(prompt))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RouteDecision {
     pub target_model: String,
     pub slot: SlotKind,
+    #[serde(default = "default_route_effort")]
+    pub reasoning_effort: ReasoningEffort,
     pub rationale: String,
 }
 
@@ -60,17 +131,28 @@ impl<P: ModelProvider> DecisionEngine<P> {
         prompt: &str,
         available_models: &[String],
     ) -> Result<RouteDecision, DecisionError> {
+        self.route_task_with_effort(prompt, available_models, ReasoningEffortSetting::Auto)
+            .await
+    }
+
+    pub async fn route_task_with_effort(
+        &self,
+        prompt: &str,
+        available_models: &[String],
+        effort_setting: ReasoningEffortSetting,
+    ) -> Result<RouteDecision, DecisionError> {
         if available_models.is_empty() {
             return Err(DecisionError::NoCandidates);
         }
 
+        let inferred_effort = infer_reasoning_effort(prompt);
         let resp = self
             .provider
             .complete(CompletionRequest {
                 model: self.decision_model_id.clone(),
                 messages: vec![
                     ChatMessage::system(
-                        r#"ROUTE_TASK: Return strict JSON {"target_model": string, "slot": "default_chat"|"multimodal"|"decision", "rationale": string}"#,
+                        r#"ROUTE_TASK: Return strict JSON {"target_model": string, "slot": "default_chat"|"multimodal"|"decision", "reasoning_effort": "low"|"medium"|"high"|"extra_high", "rationale": string}"#,
                     ),
                     ChatMessage::user(format!(
                         "Available models: {}\nUser task: {}",
@@ -80,11 +162,17 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 ],
                 temperature: Some(0.0),
                 max_tokens: Some(160),
+                reasoning_effort: Some(ReasoningEffort::Low),
             })
             .await?;
 
-        if let Ok(parsed) = serde_json::from_str::<RouteDecision>(resp.content.trim()) {
+        if let Ok(mut parsed) = serde_json::from_str::<RouteDecision>(resp.content.trim()) {
             if available_models.contains(&parsed.target_model) {
+                if let Some(explicit) = effort_setting.explicit() {
+                    parsed.reasoning_effort = explicit;
+                } else if !resp.content.contains("reasoning_effort") {
+                    parsed.reasoning_effort = inferred_effort;
+                }
                 return Ok(parsed);
             }
         }
@@ -92,6 +180,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
         Ok(RouteDecision {
             target_model: available_models[0].clone(),
             slot: SlotKind::DefaultChat,
+            reasoning_effort: effort_setting.explicit().unwrap_or(inferred_effort),
             rationale: "Fallback to primary available model".into(),
         })
     }
@@ -120,6 +209,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 ],
                 temperature: Some(0.1),
                 max_tokens: Some(120),
+                reasoning_effort: Some(ReasoningEffort::Low),
             })
             .await?;
 
@@ -150,6 +240,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 ],
                 temperature: Some(0.0),
                 max_tokens: Some(160),
+                reasoning_effort: Some(ReasoningEffort::Low),
             })
             .await?;
 
@@ -188,6 +279,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 ],
                 temperature: Some(0.0),
                 max_tokens: Some(128),
+                reasoning_effort: Some(ReasoningEffort::Low),
             })
             .await?;
 
@@ -293,6 +385,7 @@ mod tests {
                 content: self.reply.clone(),
                 prompt_tokens: 10,
                 completion_tokens: 10,
+                reasoning_effort: req.reasoning_effort,
             })
         }
     }
@@ -407,5 +500,51 @@ mod tests {
         let cr = engine.review_command("ls\rrm -rf tmp", "/tmp").await.unwrap();
         assert_eq!(cr.verdict, CommandVerdict::AskUser);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn infers_four_level_reasoning_effort_from_task_complexity() {
+        assert_eq!(infer_reasoning_effort("quick classify this tag"), ReasoningEffort::Low);
+        assert_eq!(infer_reasoning_effort("Explain how Cargo workspaces share dependencies"), ReasoningEffort::Medium);
+        assert_eq!(infer_reasoning_effort("Debug the async SSE parser race condition"), ReasoningEffort::High);
+        assert_eq!(
+            infer_reasoning_effort("Perform a full security audit and multi-crate architecture refactor"),
+            ReasoningEffort::ExtraHigh
+        );
+        assert_eq!(
+            resolve_reasoning_effort("hi", ReasoningEffortSetting::ExtraHigh),
+            ReasoningEffort::ExtraHigh
+        );
+    }
+
+    #[tokio::test]
+    async fn route_task_with_effort_auto_selects_and_honors_explicit_override() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = DecisionEngine::new(
+            StubProvider {
+                reply: r#"{"target_model":"qwen2.5-coder-7b-q4","slot":"default_chat","reasoning_effort":"high","rationale":"Deep code task"}"#.into(),
+                calls: calls.clone(),
+            },
+            "qwen2.5-1.5b",
+        );
+
+        let models = vec!["llama-3.2-3b-q4".into(), "qwen2.5-coder-7b-q4".into()];
+        let auto_decision = engine
+            .route_task_with_effort("Debug streaming EOF handling", &models, ReasoningEffortSetting::Auto)
+            .await
+            .unwrap();
+        assert_eq!(auto_decision.reasoning_effort, ReasoningEffort::High);
+
+        let override_decision = engine
+            .route_task_with_effort("Debug streaming EOF handling", &models, ReasoningEffortSetting::Low)
+            .await
+            .unwrap();
+        assert_eq!(override_decision.reasoning_effort, ReasoningEffort::Low);
+
+        let extra_override = engine
+            .route_task_with_effort("hi", &models, ReasoningEffortSetting::ExtraHigh)
+            .await
+            .unwrap();
+        assert_eq!(extra_override.reasoning_effort, ReasoningEffort::ExtraHigh);
     }
 }

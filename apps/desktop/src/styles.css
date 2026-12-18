@@ -2552,3 +2552,52 @@ kbd {
 [data-theme="light"] .settings-gear-btn:hover {
   background: #e8ecf2;
 }
+
+/* 4-level Reasoning Effort selector & telemetry pills */
+.effort-select {
+  appearance: none;
+  background: var(--bg-main);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 5px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.effort-select:hover,
+.effort-select:focus {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+  outline: none;
+}
+
+.effort-tag {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+
+.chat-project-pill {
+  font-size: 11px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-muted);
+}
+
+button.chat-mode-tag {
+  cursor: pointer;
+  color: var(--text-secondary);
+  font-family: inherit;
+}
+
+button.chat-mode-tag:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}

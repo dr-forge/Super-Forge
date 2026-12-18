@@ -9,11 +9,11 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
   - `sf-models`: Linux hardware detection (CPU, RAM, GPU/VRAM), curated Hugging Face local model catalog, hardware-aware recommender, resumable SHA-256-verified HTTP downloader (`Range` resume via `.part` files), and `LocalRuntimeManager` for Ollama (`/api/tags`, `/api/show`) and `llama.cpp` (`/health`, `/v1/models`) discovery and health checks.
   - `sf-decision`: `ModelProvider` trait, OpenAI-compatible HTTP client (cloud APIs, Ollama, `llama.cpp`, `sf-mock-server`), and `DecisionEngine` for Auto-Delegate routing, recommendation refinement, validated/clamped mid-level decisions, and deterministic + Decision Model command safety review.
   - `sf-dictation`: Local-first dictation state machine (`Idle -> Recording -> Transcribing -> Cleaning -> Injecting -> Idle`) with push-to-talk, hands-free latch, Esc cancel, Command Mode, 300 ms 16 kHz `PreRollBuffer`, energy/VAD hallucination guard, pluggable `SttEngine`, and UTF-8-safe two-pass cleanup (Pass A deterministic rules + Pass B LLM polish with style/app overrides and guardrails).
-  - `sf-mock-server`: Local HTTP server providing `/v1/models`, `/v1/chat/completions` (standard JSON and SSE streaming), `/mock-downloads/{file}` (HTTP `Range` support), `/api/routines` (CRUD + Run Now + safety verification), and local UI bridge endpoints (`/api/hardware`, `/api/catalog`, `/api/recommend`, `/api/dictation/cleanup`, `/api/mcp/plugins`, `/api/workspace/rules`).
+  - `sf-mock-server`: Local HTTP server providing `/v1/models`, `/v1/chat/completions` (standard JSON and SSE streaming with `reasoning_effort` echo), `/api/decision/route` (Auto-Delegate model & effort routing), `/mock-downloads/{file}` (HTTP `Range` support), `/api/routines` (CRUD + Run Now + safety verification), and local UI bridge endpoints (`/api/hardware`, `/api/catalog`, `/api/recommend`, `/api/dictation/cleanup`, `/api/mcp/plugins`, `/api/workspace/rules`).
 - **Desktop GUI (`apps/desktop`)**:
   - Tauri v2 + React + TypeScript desktop app with Super Forge's calm, low-glare slate-black dark theme (`#0e0f12` / `#15171c` / `#1a1d24` + softened `#e6e8ee` text, Light Mode inside Settings) and bundled offline 16-bit Silkscreen `SUPER FORGE` pixel header.
   - **Claude-ergonomic left sidebar** (collapsible): top collapse + Chat/Code segmented mode switch, `+ New`, navigation items (`Search`, `Projects`, `Artifacts`, `Scheduled`, `Plugins`), collapsible `Pinned` + `Recents` sections, and a bottom-left **gear icon** button for Settings (still reachable when collapsed).
-  - **Focused home & split workspace**: centered 16-bit `SUPER FORGE` header, rounded composer with `+` `@file` context attach, Mic & Live icon buttons, Stop-streaming `AbortController` support, below-composer `Project or folder` selector + inline **Model Switcher** + reasoning effort pill, `Recent artifacts` preview card strip, `localStorage` workspace persistence, right-hand `Artifact Canvas` split pane, and dedicated **Scheduled Routines** view.
+  - **Focused home & split workspace**: centered 16-bit `SUPER FORGE` header, rounded composer with `+` `@file` context attach, Mic & Live icon buttons, Stop-streaming `AbortController` support, below-composer `Project or folder` selector + inline **Model Switcher** + 4-level **Reasoning Effort** selector (`Auto`, `Low`, `Medium`, `High`, `Extra High`), in-header project scope pill & `Chat ↔ Code` toggle, `Recent artifacts` preview card strip, `localStorage` workspace persistence, right-hand `Artifact Canvas` split pane, and dedicated **Scheduled Routines** view.
   - **Unified Gear-Icon Settings Modal**: tabbed interface for **Models** (4-slot default models + hardware-aware Hugging Face catalog & recommender), **Appearance** (Dark / Light mode), **Rules & Memory** (`SUPERFORGE.md`), **MCP Plugins** (one-click toggles), and **Dictation** (hotkeys, Pass B style, HUD preview).
 - **CI Pipeline (`.github/workflows/ci.yml`)**:
   - `rust-workspace`: `cargo test --workspace` + `cargo clippy --workspace --all-targets -- -D warnings`.
@@ -25,12 +25,13 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] Rust Cargo workspace (`sf-core`, `sf-models`, `sf-decision`, `sf-dictation`, `sf-mock-server`)
 - [x] Local runtime adapters (`LocalRuntimeManager` for Ollama & `llama.cpp`) and SSE streaming chat with `AbortController` cancel & EOF flush
 - [x] Local **Scheduled Routines** engine (inspired by Claude Routines & Codex Automations) with Decision Model safety review, run history, and Artifact Canvas report generation
+- [x] End-to-end **4-Level Reasoning Effort Control** (`Auto`, `Low`, `Medium`, `High`, `Extra High`) with `DecisionEngine` complexity routing, `/v1/chat/completions` & `/api/decision/route` support, Tauri command bridge, and per-reply effort telemetry
 - [x] Tauri v2 + React/Vite/TypeScript desktop GUI with Claude-ergonomic layout, original slate-black Super Forge design, 16-bit Silkscreen header, gear Settings icon, Recent Artifacts strip, and `localStorage` persistence
 - [x] Native Linux Tauri v2 release desktop binary (`apps/desktop/src-tauri/target/release/super-forge-desktop`) with embedded frontend & Silkscreen font assets + release workspace binary (`target/release/sf-mock-server`)
 - [x] Pre-v0.1 closed-source harness research (`docs/pre-v0.1-research.md`)
 - [x] GitHub Actions CI workflow (`.github/workflows/ci.yml`)
-- [x] Automated Rust test suite: **36 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [x] Headless Playwright E2E UI test suite: **5 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] Automated Rust test suite: **41 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **6 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 
