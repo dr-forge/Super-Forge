@@ -5,16 +5,16 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 ## Architecture
 
 - **Rust Core Workspace (`crates/`)**:
-  - `sf-core`: 4-slot model configuration (`Default Chat` with `Direct` or `Auto-Delegate`, `Decision Model`, optional `STT & TTS`, optional `Multimodal`), polite `CapabilityGate`, branching chat session tree with checkpoints/rewind, workspace rules (`SUPERFORGE.md`), and curated MCP plugin registry types.
+  - `sf-core`: 4-slot model configuration (`Default Chat` with `Direct` or `Auto-Delegate`, `Decision Model`, optional `STT & TTS`, optional `Multimodal`), polite `CapabilityGate`, branching chat session tree with checkpoints/rewind, **Local Scheduled Routines** (`RoutineRegistry`, cadences, Decision-Model-guarded safety policies, and structured `RoutineRun` history with artifact output), workspace rules (`SUPERFORGE.md`), and curated MCP plugin registry types.
   - `sf-models`: Linux hardware detection (CPU, RAM, GPU/VRAM), curated Hugging Face local model catalog, hardware-aware recommender, resumable SHA-256-verified HTTP downloader (`Range` resume via `.part` files), and `LocalRuntimeManager` for Ollama (`/api/tags`, `/api/show`) and `llama.cpp` (`/health`, `/v1/models`) discovery and health checks.
-  - `sf-decision`: `ModelProvider` trait, OpenAI-compatible HTTP client (cloud APIs, Ollama, `llama.cpp`, `sf-mock-server`), and `DecisionEngine` for Auto-Delegate routing, recommendation refinement, mid-level decisions, and auto-mode command safety review.
-  - `sf-dictation`: Local-first dictation state machine (`Idle -> Recording -> Transcribing -> Cleaning -> Injecting -> Idle`) with push-to-talk, hands-free latch, Esc cancel, Command Mode, 300 ms 16 kHz `PreRollBuffer`, energy/VAD hallucination guard, pluggable `SttEngine`, and two-pass cleanup (Pass A deterministic rules + Pass B LLM polish with style/app overrides and guardrails).
-  - `sf-mock-server`: Local HTTP server providing `/v1/models`, `/v1/chat/completions` (both standard JSON and SSE streaming `stream: true`), `/mock-downloads/{file}` (with HTTP `Range` support), and local UI bridge endpoints (`/api/hardware`, `/api/catalog`, `/api/recommend`, `/api/dictation/cleanup`, `/api/mcp/plugins`, `/api/workspace/rules`) for deterministic integration and Playwright tests.
+  - `sf-decision`: `ModelProvider` trait, OpenAI-compatible HTTP client (cloud APIs, Ollama, `llama.cpp`, `sf-mock-server`), and `DecisionEngine` for Auto-Delegate routing, recommendation refinement, validated/clamped mid-level decisions, and deterministic + Decision Model command safety review.
+  - `sf-dictation`: Local-first dictation state machine (`Idle -> Recording -> Transcribing -> Cleaning -> Injecting -> Idle`) with push-to-talk, hands-free latch, Esc cancel, Command Mode, 300 ms 16 kHz `PreRollBuffer`, energy/VAD hallucination guard, pluggable `SttEngine`, and UTF-8-safe two-pass cleanup (Pass A deterministic rules + Pass B LLM polish with style/app overrides and guardrails).
+  - `sf-mock-server`: Local HTTP server providing `/v1/models`, `/v1/chat/completions` (standard JSON and SSE streaming), `/mock-downloads/{file}` (HTTP `Range` support), `/api/routines` (CRUD + Run Now + safety verification), and local UI bridge endpoints (`/api/hardware`, `/api/catalog`, `/api/recommend`, `/api/dictation/cleanup`, `/api/mcp/plugins`, `/api/workspace/rules`).
 - **Desktop GUI (`apps/desktop`)**:
-  - Tauri v2 + React + TypeScript desktop app with an original, simple dark-first workspace layout.
-  - **Claude-style left chat sidebar** (visible by default, collapsible): `+ New chat`, chat history list with branch indicators, and a single corner **Settings** button.
-  - **Uncluttered main workspace**: calm empty home state, clean conversation view, right-hand `Artifact Canvas` split pane when an artifact is open, inline **Model Switcher** (`Auto-Delegate` or direct model) inside the composer, polite capability gating for Mic & Live, slash commands (`/help`, `/clear`, `/branch`, `/checkpoint`, `/rewind`, `/settings`), `Ctrl/Cmd+K` & `Ctrl/Cmd+P` command palette, subtle footer telemetry, and floating Dictation HUD pill.
-  - **Unified Corner Settings Modal**: tabbed interface for **Models** (4-slot default models + hardware-aware Hugging Face catalog & recommender), **Appearance** (Dark / Light mode), **Rules & Memory** (`SUPERFORGE.md`), **MCP Plugins** (one-click toggles), and **Dictation** (hotkeys, Pass B style, HUD preview).
+  - Tauri v2 + React + TypeScript desktop app with Super Forge's calm, low-glare slate-black dark theme (`#0e0f12` / `#15171c` / `#1a1d24` + softened `#e6e8ee` text, Light Mode inside Settings) and bundled offline 16-bit Silkscreen `SUPER FORGE` pixel header.
+  - **Claude-ergonomic left sidebar** (collapsible): top collapse + Chat/Code segmented mode switch, `+ New`, navigation items (`Search`, `Projects`, `Artifacts`, `Scheduled`, `Plugins`), collapsible `Pinned` + `Recents` sections, and a bottom-left **gear icon** button for Settings (still reachable when collapsed).
+  - **Focused home & split workspace**: centered 16-bit `SUPER FORGE` header, rounded composer with `+` `@file` context attach, Mic & Live icon buttons, Stop-streaming `AbortController` support, below-composer `Project or folder` selector + inline **Model Switcher** + reasoning effort pill, `Recent artifacts` preview card strip, `localStorage` workspace persistence, right-hand `Artifact Canvas` split pane, and dedicated **Scheduled Routines** view.
+  - **Unified Gear-Icon Settings Modal**: tabbed interface for **Models** (4-slot default models + hardware-aware Hugging Face catalog & recommender), **Appearance** (Dark / Light mode), **Rules & Memory** (`SUPERFORGE.md`), **MCP Plugins** (one-click toggles), and **Dictation** (hotkeys, Pass B style, HUD preview).
 - **CI Pipeline (`.github/workflows/ci.yml`)**:
   - `rust-workspace`: `cargo test --workspace` + `cargo clippy --workspace --all-targets -- -D warnings`.
   - `desktop-e2e`: builds `sf-mock-server`, builds `apps/desktop`, and runs headless Playwright E2E tests.
@@ -23,11 +23,13 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 ## Current Shipped & Verified Status (v0.1)
 
 - [x] Rust Cargo workspace (`sf-core`, `sf-models`, `sf-decision`, `sf-dictation`, `sf-mock-server`)
-- [x] Local runtime adapters (`LocalRuntimeManager` for Ollama & `llama.cpp`) and SSE streaming chat
-- [x] Original dark-first Tauri v2 + React/Vite/TypeScript desktop GUI with Claude-style left chat sidebar, inline composer model switcher, and unified corner Settings modal
-- [x] Native Linux Tauri v2 release desktop binary (`apps/desktop/src-tauri/target/release/super-forge-desktop`) + release workspace binary (`target/release/sf-mock-server`)
+- [x] Local runtime adapters (`LocalRuntimeManager` for Ollama & `llama.cpp`) and SSE streaming chat with `AbortController` cancel & EOF flush
+- [x] Local **Scheduled Routines** engine (inspired by Claude Routines & Codex Automations) with Decision Model safety review, run history, and Artifact Canvas report generation
+- [x] Tauri v2 + React/Vite/TypeScript desktop GUI with Claude-ergonomic layout, original slate-black Super Forge design, 16-bit Silkscreen header, gear Settings icon, Recent Artifacts strip, and `localStorage` persistence
+- [x] Native Linux Tauri v2 release desktop binary (`apps/desktop/src-tauri/target/release/super-forge-desktop`) with embedded frontend & Silkscreen font assets + release workspace binary (`target/release/sf-mock-server`)
+- [x] Pre-v0.1 closed-source harness research (`docs/pre-v0.1-research.md`)
 - [x] GitHub Actions CI workflow (`.github/workflows/ci.yml`)
-- [x] Automated Rust test suite: **30 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Automated Rust test suite: **36 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
 - [x] Headless Playwright E2E UI test suite: **5 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification

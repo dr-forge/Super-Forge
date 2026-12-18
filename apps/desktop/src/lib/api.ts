@@ -4,6 +4,10 @@ import {
   McpPluginItem,
   PreferencePriority,
   Recommendation,
+  RoutineCadence,
+  RoutineRun,
+  RoutineSafetyPolicy,
+  ScheduledRoutine,
   WorkspaceRulesItem,
 } from "../types/domain";
 
@@ -48,14 +52,68 @@ export async function fetchWorkspaceRules(): Promise<WorkspaceRulesItem> {
   return res.json();
 }
 
+export async function fetchRoutines(): Promise<ScheduledRoutine[]> {
+  const res = await fetch(`${MOCK_BASE}/api/routines`);
+  if (!res.ok) throw new Error(`Routines fetch failed: ${res.status}`);
+  const data = await res.json();
+  return (data.routines ?? []) as ScheduledRoutine[];
+}
+
+export async function createRoutine(input: {
+  name: string;
+  prompt: string;
+  project_path: string;
+  cadence: RoutineCadence;
+  model_slot: string;
+  safety_policy: RoutineSafetyPolicy;
+}): Promise<ScheduledRoutine> {
+  const res = await fetch(`${MOCK_BASE}/api/routines`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error || `Create routine failed: ${res.status}`);
+  }
+  const data = await res.json();
+  return data.routine as ScheduledRoutine;
+}
+
+export async function toggleRoutine(id: string): Promise<{ id: string; enabled: boolean }> {
+  const res = await fetch(`${MOCK_BASE}/api/routines/${encodeURIComponent(id)}/toggle`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`Toggle routine failed: ${res.status}`);
+  return res.json();
+}
+
+export async function runRoutineNow(id: string): Promise<RoutineRun> {
+  const res = await fetch(`${MOCK_BASE}/api/routines/${encodeURIComponent(id)}/run`, {
+    method: "POST",
+  });
+  if (!res.ok) throw new Error(`Run routine failed: ${res.status}`);
+  const data = await res.json();
+  return data.run as RoutineRun;
+}
+
+export async function deleteRoutine(id: string): Promise<void> {
+  const res = await fetch(`${MOCK_BASE}/api/routines/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok && res.status !== 204) throw new Error(`Delete routine failed: ${res.status}`);
+}
+
 export async function routeTaskViaDecisionModel(
   decisionModelId: string,
   prompt: string,
-  availableModels: string[]
+  availableModels: string[],
+  signal?: AbortSignal
 ): Promise<{ target_model: string; slot: string; rationale: string }> {
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal,
     body: JSON.stringify({
       model: decisionModelId,
       messages: [
@@ -77,14 +135,41 @@ export async function routeTaskViaDecisionModel(
   return JSON.parse(raw);
 }
 
+function processSseLine(
+  rawLine: string,
+  state: { assembled: string; model: string; totalTokens: number },
+  onToken: (delta: string) => void
+) {
+  const line = rawLine.trim();
+  if (!line.startsWith("data:")) return;
+  const payload = line.slice(5).trim();
+  if (!payload || payload === "[DONE]") return;
+  try {
+    const parsed = JSON.parse(payload);
+    if (parsed.model) state.model = parsed.model;
+    const delta = parsed?.choices?.[0]?.delta?.content;
+    if (typeof delta === "string" && delta.length > 0) {
+      state.assembled += delta;
+      onToken(delta);
+    }
+    if (typeof parsed?.usage?.total_tokens === "number") {
+      state.totalTokens = parsed.usage.total_tokens;
+    }
+  } catch {
+    // Ignore non-JSON keepalive lines
+  }
+}
+
 export async function streamChatCompletion(
   modelId: string,
   prompt: string,
-  onToken: (delta: string) => void
+  onToken: (delta: string) => void,
+  signal?: AbortSignal
 ): Promise<{ content: string; model: string; totalTokens: number }> {
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
+    signal,
     body: JSON.stringify({
       model: modelId,
       stream: true,
@@ -107,44 +192,37 @@ export async function streamChatCompletion(
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   let buffer = "";
-  let assembled = "";
-  let model = modelId;
-  let totalTokens = 0;
+  const state = { assembled: "", model: modelId, totalTokens: 0 };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buffer += decoder.decode(value, { stream: true });
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
 
-    const lines = buffer.split(/\r?\n/);
-    buffer = lines.pop() ?? "";
+      const lines = buffer.split(/\r?\n/);
+      buffer = lines.pop() ?? "";
 
-    for (const rawLine of lines) {
-      const line = rawLine.trim();
-      if (!line.startsWith("data:")) continue;
-      const payload = line.slice(5).trim();
-      if (!payload || payload === "[DONE]") continue;
-      try {
-        const parsed = JSON.parse(payload);
-        if (parsed.model) model = parsed.model;
-        const delta = parsed?.choices?.[0]?.delta?.content;
-        if (typeof delta === "string" && delta.length > 0) {
-          assembled += delta;
-          onToken(delta);
-        }
-        if (typeof parsed?.usage?.total_tokens === "number") {
-          totalTokens = parsed.usage.total_tokens;
-        }
-      } catch {
-        // Ignore partial non-JSON keepalive lines
+      for (const rawLine of lines) {
+        processSseLine(rawLine, state, onToken);
       }
     }
+    // Flush any trailing line not terminated by a newline on EOF
+    buffer += decoder.decode();
+    if (buffer.trim()) {
+      for (const rawLine of buffer.split(/\r?\n/)) {
+        processSseLine(rawLine, state, onToken);
+      }
+    }
+  } finally {
+    reader.releaseLock();
   }
 
   return {
-    content: assembled,
-    model,
-    totalTokens: totalTokens || Math.max(24, assembled.split(/\s+/).length + 24),
+    content: state.assembled,
+    model: state.model,
+    totalTokens:
+      state.totalTokens || Math.max(24, state.assembled.split(/\s+/).length + 24),
   };
 }
 
@@ -157,7 +235,7 @@ export async function cleanupDictationPassA(raw: string): Promise<string> {
       custom_dictionary: { superforge: "Super Forge" },
     }),
   });
-  if (!res.ok) throw new Error(`Cleanup failed: ${res.status}`);
+  if (!res.ok) throw new Error(`Dictation cleanup failed: ${res.status}`);
   const data = await res.json();
   return data.cleaned as string;
 }

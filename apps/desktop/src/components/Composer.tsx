@@ -1,74 +1,114 @@
-import React from "react";
-import { DictationState, ModelRef } from "../types/domain";
+import { KeyboardEvent, useState } from "react";
+import {
+  DictationState,
+  ModelRef,
+  ProjectItem,
+  ReasoningEffort,
+} from "../types/domain";
 
-export interface SlashCommandDef {
+export interface SlashCommandItem {
   command: string;
   description: string;
 }
 
-export const SLASH_COMMANDS: SlashCommandDef[] = [
-  { command: "/help", description: "Show available slash commands" },
-  { command: "/clear", description: "Clear messages in the current chat" },
+export const SLASH_COMMANDS: SlashCommandItem[] = [
+  { command: "/help", description: "Show available commands" },
+  { command: "/clear", description: "Clear messages in the active chat" },
   { command: "/branch", description: "Fork the current conversation into a new branch" },
-  { command: "/checkpoint", description: "Save a rewindable checkpoint" },
-  { command: "/rewind", description: "Rewind to the latest checkpoint" },
+  { command: "/checkpoint", description: "Save a rewind checkpoint at the current message" },
+  { command: "/rewind", description: "Rewind to the most recent saved checkpoint" },
+  { command: "/scheduled", description: "Open local Scheduled Routines" },
   { command: "/settings", description: "Open Settings" },
+];
+
+const QUICK_CONTEXT_FILES = [
+  "crates/sf-core/src/routines.rs",
+  "crates/sf-decision/src/engine.rs",
+  "apps/desktop/src/App.tsx",
+  "SUPERFORGE.md",
 ];
 
 interface ComposerProps {
   value: string;
-  onChange: (value: string) => void;
+  onChange: (val: string) => void;
   onSubmit: () => void;
-  disabled?: boolean;
+  onStopStreaming?: () => void;
+  disabled: boolean;
+  isStreaming: boolean;
+  centered?: boolean;
   selectedModelValue: string;
-  availableChatModels: ModelRef[];
-  onModelChange: (value: string) => void;
+  onChangeModelValue: (val: string) => void;
+  availableModels: ModelRef[];
+  reasoningEffort: ReasoningEffort;
+  onChangeReasoningEffort: (effort: ReasoningEffort) => void;
+  projects: ProjectItem[];
+  activeProjectId: string;
+  onChangeProject: (projectId: string) => void;
+  attachedFiles: string[];
+  onAttachFile: (path: string) => void;
+  onRemoveAttachedFile: (path: string) => void;
   dictationState: DictationState;
-  sttActive: boolean;
-  multimodalActive: boolean;
   onTriggerDictation: () => void;
+  liveSessionActive: boolean;
   onTriggerLiveMode: () => void;
 }
 
-export const Composer: React.FC<ComposerProps> = ({
+export function Composer({
   value,
   onChange,
   onSubmit,
+  onStopStreaming,
   disabled,
+  isStreaming,
+  centered = false,
   selectedModelValue,
-  availableChatModels,
-  onModelChange,
+  onChangeModelValue,
+  availableModels,
+  reasoningEffort,
+  onChangeReasoningEffort,
+  projects,
+  activeProjectId,
+  onChangeProject,
+  attachedFiles,
+  onAttachFile,
+  onRemoveAttachedFile,
   dictationState,
-  sttActive,
-  multimodalActive,
   onTriggerDictation,
+  liveSessionActive,
   onTriggerLiveMode,
-}) => {
-  const trimmed = value.trim();
-  const showSlashMenu = trimmed.startsWith("/") && !trimmed.includes(" ");
-  const matchingCommands = showSlashMenu
-    ? SLASH_COMMANDS.filter((c) => c.command.startsWith(trimmed.toLowerCase()))
+}: ComposerProps) {
+  const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+
+  const slashOpen = value.startsWith("/") && !value.includes(" ");
+  const filteredCommands = slashOpen
+    ? SLASH_COMMANDS.filter((c) => c.command.startsWith(value.toLowerCase()))
     : [];
 
-  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+  const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
-      if (trimmed && !disabled) {
+      if (!disabled && value.trim()) {
         onSubmit();
       }
     }
   };
 
+  const nextEffort = (): ReasoningEffort => {
+    if (reasoningEffort === "Fast") return "Balanced";
+    if (reasoningEffort === "Balanced") return "Deep";
+    return "Fast";
+  };
+
   return (
-    <div className="composer-shell">
-      {showSlashMenu && matchingCommands.length > 0 && (
-        <div className="slash-popover" data-testid="slash-popover" role="listbox">
-          {matchingCommands.map((item) => (
+    <div className={`composer-wrap ${centered ? "centered" : ""}`}>
+      {slashOpen && filteredCommands.length > 0 && (
+        <div className="slash-popover" data-testid="slash-popover">
+          {filteredCommands.map((item) => (
             <button
               key={item.command}
               type="button"
               className="slash-item"
-              onClick={() => onChange(`${item.command} `)}
+              onClick={() => onChange(item.command + " ")}
             >
               <span className="slash-cmd">{item.command}</span>
               <span className="slash-desc">{item.description}</span>
@@ -78,80 +118,179 @@ export const Composer: React.FC<ComposerProps> = ({
       )}
 
       <div className="composer-card">
+        {attachedFiles.length > 0 && (
+          <div className="attached-chips" data-testid="attached-chips">
+            {attachedFiles.map((file) => (
+              <span key={file} className="attached-chip">
+                <span>@{file}</span>
+                <button
+                  type="button"
+                  onClick={() => onRemoveAttachedFile(file)}
+                  aria-label={`Remove ${file}`}
+                >
+                  ×
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
+
         <textarea
-          className="composer-textarea"
-          data-testid="prompt-input"
-          placeholder="Message Super Forge..."
-          rows={2}
+          className="composer-input"
+          rows={centered ? 2 : 1}
           value={value}
-          disabled={disabled}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
+          placeholder="How can I help you today?"
+          aria-label="Prompt input"
+          data-testid="prompt-input"
         />
 
-        <div className="composer-toolbar">
-          <div className="composer-left">
-            <label className="model-switcher-wrap" aria-label="Select chat model">
-              <select
-                className="model-switcher-select"
-                data-testid="model-switcher"
-                value={selectedModelValue}
-                onChange={(e) => onModelChange(e.target.value)}
+        <div className="composer-inner-footer">
+          <div className="composer-inner-left">
+            <div className="attach-wrap">
+              <button
+                type="button"
+                className="composer-circle-btn"
+                onClick={() => setAttachMenuOpen((v) => !v)}
+                aria-label="Attach workspace context"
+                title="Attach @file context"
+                data-testid="attach-context-btn"
               >
-                <option value="auto_delegate">Auto-Delegate</option>
-                {availableChatModels.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.displayName}
-                  </option>
-                ))}
-              </select>
-            </label>
+                +
+              </button>
+              {attachMenuOpen && (
+                <div className="attach-popover" data-testid="attach-popover">
+                  <div className="attach-popover-title">Attach @file context</div>
+                  {QUICK_CONTEXT_FILES.map((file) => (
+                    <button
+                      key={file}
+                      type="button"
+                      className="attach-option"
+                      onClick={() => {
+                        onAttachFile(file);
+                        setAttachMenuOpen(false);
+                      }}
+                    >
+                      @{file}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
 
-          <div className="composer-right">
+          <div className="composer-inner-right">
             <button
               type="button"
-              className={`composer-action-btn ${dictationState !== "idle" ? "is-active" : ""} ${!sttActive ? "is-gated" : ""}`}
+              className={`composer-icon-btn ${dictationState !== "idle" ? "active" : ""}`}
               onClick={onTriggerDictation}
+              title="Voice dictation"
+              aria-label="Voice dictation"
               data-testid="mic-btn"
-              title={sttActive ? "Voice dictation" : "Voice dictation (requires STT model in Settings)"}
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <rect x="5.5" y="2" width="5" height="8" rx="2.5" />
-                <path d="M3.5 7.5A4.5 4.5 0 0 0 12.5 7.5M8 12V14.2M5.8 14.2H10.2" />
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+                <rect x="9" y="2" width="6" height="12" rx="3" />
+                <path d="M5 10a7 7 0 0 0 14 0" />
+                <line x1="12" y1="19" x2="12" y2="22" />
               </svg>
-              <span>Mic</span>
             </button>
 
             <button
               type="button"
-              className={`composer-action-btn ${!multimodalActive ? "is-gated" : ""}`}
+              className={`composer-icon-btn ${liveSessionActive ? "active" : ""}`}
               onClick={onTriggerLiveMode}
+              title="Live multimodal mode"
+              aria-label="Live multimodal mode"
               data-testid="live-btn"
-              title={multimodalActive ? "Live multimodal mode" : "Live mode (requires Multimodal model in Settings)"}
             >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5">
-                <circle cx="8" cy="8" r="2.2" />
-                <path d="M4.6 4.6a4.8 4.8 0 0 0 0 6.8M11.4 4.6a4.8 4.8 0 0 1 0 6.8" />
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+                <line x1="4" y1="10" x2="4" y2="14" />
+                <line x1="8" y1="6" x2="8" y2="18" />
+                <line x1="12" y1="3" x2="12" y2="21" />
+                <line x1="16" y1="7" x2="16" y2="17" />
+                <line x1="20" y1="10" x2="20" y2="14" />
               </svg>
-              <span>Live</span>
             </button>
 
-            <button
-              type="button"
-              className="send-btn"
-              data-testid="send-btn"
-              disabled={!trimmed || disabled}
-              onClick={onSubmit}
-              aria-label="Send message"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8">
-                <path d="M8 13V3M3.5 7.5L8 3L12.5 7.5" />
-              </svg>
-            </button>
+            {isStreaming && onStopStreaming ? (
+              <button
+                type="button"
+                className="send-btn stop-btn"
+                onClick={onStopStreaming}
+                aria-label="Stop response"
+                title="Stop streaming"
+                data-testid="stop-stream-btn"
+              >
+                ■
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="send-btn"
+                onClick={onSubmit}
+                disabled={disabled || !value.trim()}
+                aria-label="Send message"
+                data-testid="send-btn"
+              >
+                ↑
+              </button>
+            )}
           </div>
+        </div>
+      </div>
+
+      {/* Directly below composer card: Project/folder selector left, inline Model Switcher + effort right */}
+      <div className="composer-below-bar" data-testid="composer-below-bar">
+        <div className="composer-below-left">
+          <select
+            className="below-select"
+            aria-label="Project or folder"
+            value={activeProjectId}
+            onChange={(e) => onChangeProject(e.target.value)}
+            data-testid="project-selector"
+          >
+            {projects.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="composer-below-right">
+          <select
+            className="model-switcher-select"
+            aria-label="Select model"
+            value={selectedModelValue}
+            onChange={(e) => onChangeModelValue(e.target.value)}
+            data-testid="model-switcher"
+          >
+            <option value="auto_delegate">Auto-Delegate</option>
+            {availableModels.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.displayName}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            className="effort-pill"
+            onClick={() => onChangeReasoningEffort(nextEffort())}
+            title="Cycle reasoning effort"
+            data-testid="effort-pill"
+          >
+            {reasoningEffort}
+          </button>
+
+          {selectedModelValue === "auto_delegate" && (
+            <span className="auto-badge" data-testid="auto-badge">
+              Auto
+            </span>
+          )}
         </div>
       </div>
     </div>
   );
-};
+}

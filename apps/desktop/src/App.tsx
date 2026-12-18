@@ -4,17 +4,30 @@ import { ChatSidebar } from "./components/ChatSidebar";
 import { CommandPalette, PaletteAction } from "./components/CommandPalette";
 import { Composer, SLASH_COMMANDS } from "./components/Composer";
 import { DictationHud } from "./components/DictationHud";
+import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SettingsModal } from "./components/SettingsModal";
 import {
+  ArtifactsGalleryView,
+  PluginsView,
+  ProjectsView,
+} from "./components/WorkspaceViews";
+import {
   cleanupDictationPassA,
+  createRoutine,
+  deleteRoutine,
   fetchHardware,
   fetchMcpPlugins,
   fetchRecommendations,
+  fetchRoutines,
   fetchWorkspaceRules,
   routeTaskViaDecisionModel,
+  runRoutineNow,
   streamChatCompletion,
+  toggleRoutine,
 } from "./lib/api";
 import {
+  ActiveView,
+  ArtifactItem,
   CatalogSlot,
   ChatMessageItem,
   ChatSessionItem,
@@ -25,11 +38,20 @@ import {
   ModelRef,
   ModelSlotsConfig,
   PreferencePriority,
+  ProjectItem,
+  ReasoningEffort,
   Recommendation,
+  RoutineArtifact,
+  RoutineCadence,
+  RoutineSafetyPolicy,
+  ScheduledRoutine,
   SettingsTab,
   ThemeMode,
+  WorkspaceMode,
   WorkspaceRulesItem,
 } from "./types/domain";
+
+const STORAGE_KEY = "super-forge.workspace.v1";
 
 const INITIAL_CHAT_MODELS: ModelRef[] = [
   { id: "qwen2.5-coder-7b-q4", displayName: "Qwen2.5-Coder 7B", provider: "llama_cpp" },
@@ -50,40 +72,167 @@ const INITIAL_SLOTS: ModelSlotsConfig = {
   multimodalModel: null,
 };
 
+const INITIAL_PROJECTS: ProjectItem[] = [
+  {
+    id: "proj-sf",
+    name: "super-forge",
+    path: "/workspace/super-forge",
+    pinned: true,
+    description: "Main Rust + Tauri v2 Super Forge monorepo.",
+  },
+  {
+    id: "proj-core",
+    name: "sf-core",
+    path: "/workspace/super-forge/crates/sf-core",
+    pinned: false,
+    description: "Core domain crates: sessions, slots, gating, and routines.",
+  },
+  {
+    id: "proj-desktop",
+    name: "apps/desktop",
+    path: "/workspace/super-forge/apps/desktop",
+    pinned: false,
+    description: "Tauri v2 desktop frontend and Playwright E2E suite.",
+  },
+];
+
+const INITIAL_ARTIFACTS: ArtifactItem[] = [
+  {
+    id: "art-seed-1",
+    title: "routines.rs",
+    language: "rust",
+    source: "workspace",
+    updatedAt: "Dec 18",
+    accent: "blue",
+    code: `pub struct ScheduledRoutine {
+    pub id: Uuid,
+    pub name: String,
+    pub cadence: RoutineCadence,
+    pub safety_policy: RoutineSafetyPolicy,
+    pub enabled: bool,
+}`,
+  },
+  {
+    id: "art-seed-2",
+    title: "decision-policy.json",
+    language: "json",
+    source: "routine",
+    updatedAt: "Dec 18",
+    accent: "emerald",
+    code: `{
+  "fast_path_allow": ["cargo test", "git status", "git diff"],
+  "fast_path_deny": ["rm -rf /", "| sh", "| bash"],
+  "decision_model": "qwen2.5-1.5b-decision"
+}`,
+  },
+  {
+    id: "art-seed-3",
+    title: "workspace-arch.md",
+    language: "markdown",
+    source: "workspace",
+    updatedAt: "Dec 17",
+    accent: "slate",
+    code: `# Super Forge Architecture
+- Rust Cargo workspace (sf-core, sf-models, sf-decision, sf-dictation)
+- Local-first runtimes: llama.cpp, Ollama, ONNX speech
+- Tauri v2 desktop shell with offline Silkscreen pixel headers`,
+  },
+];
+
+let idCounter = 1;
+function nextUid(prefix: string): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  idCounter += 1;
+  return `${prefix}-${Date.now()}-${idCounter}`;
+}
+
 function nowLabel(): string {
   return new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function makeSession(index: number, title = "New chat", branchName = "main"): ChatSessionItem {
+function shortDateLabel(): string {
+  return new Date().toLocaleDateString([], { month: "short", day: "numeric" });
+}
+
+function makeSession(title = "New chat", branchName = "main", projectId = "proj-sf"): ChatSessionItem {
   return {
-    id: `chat-${Date.now()}-${index}`,
+    id: nextUid("chat"),
     title,
     branchName,
+    projectId,
+    pinned: false,
     updatedAt: nowLabel(),
     messages: [],
     checkpoints: [],
   };
 }
 
-function extractFirstCodeBlock(text: string): { code: string; title: string } | null {
+function extractFirstCodeBlock(text: string): { code: string; title: string; language: string } | null {
   const match = text.match(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/);
   if (!match) return null;
-  const lang = match[1]?.trim() || "snippet";
+  const language = match[1]?.trim() || "snippet";
   const code = match[2].trim();
   if (!code) return null;
-  return { code, title: `artifact.${lang}` };
+  return { code, title: `artifact.${language}`, language };
+}
+
+interface PersistedState {
+  theme?: ThemeMode;
+  sessions?: ChatSessionItem[];
+  activeSessionId?: string;
+  projects?: ProjectItem[];
+  activeProjectId?: string;
+  artifacts?: ArtifactItem[];
+  slots?: ModelSlotsConfig;
+  reasoningEffort?: ReasoningEffort;
+  rules?: WorkspaceRulesItem;
+}
+
+function loadPersisted(): PersistedState {
+  try {
+    const raw = window.localStorage.getItem(STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? (parsed as PersistedState) : {};
+  } catch {
+    return {};
+  }
 }
 
 export function App() {
-  const [theme, setTheme] = useState<ThemeMode>("dark");
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const persisted = useMemo(() => loadPersisted(), []);
 
-  const [sessions, setSessions] = useState<ChatSessionItem[]>(() => [makeSession(1)]);
-  const [activeSessionId, setActiveSessionId] = useState<string>(() => "");
+  const [theme, setTheme] = useState<ThemeMode>(persisted.theme ?? "dark");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("chat");
+  const [activeView, setActiveView] = useState<ActiveView>("chat");
+
+  const [projects, setProjects] = useState<ProjectItem[]>(
+    persisted.projects && persisted.projects.length > 0 ? persisted.projects : INITIAL_PROJECTS
+  );
+  const [activeProjectId, setActiveProjectId] = useState<string>(
+    persisted.activeProjectId ?? INITIAL_PROJECTS[0].id
+  );
+
+  const [sessions, setSessions] = useState<ChatSessionItem[]>(() => {
+    if (persisted.sessions && persisted.sessions.length > 0) {
+      return persisted.sessions.map((s) => ({
+        ...s,
+        messages: s.messages.map((m) => ({ ...m, streaming: false })),
+      }));
+    }
+    return [makeSession()];
+  });
+
+  const [activeSessionId, setActiveSessionId] = useState<string>(
+    () => persisted.activeSessionId || ""
+  );
 
   useEffect(() => {
-    if (!activeSessionId && sessions.length > 0) {
-      setActiveSessionId(sessions[0].id);
+    if (!activeSessionId || !sessions.some((s) => s.id === activeSessionId)) {
+      if (sessions.length > 0) setActiveSessionId(sessions[0].id);
     }
   }, [activeSessionId, sessions]);
 
@@ -92,15 +241,26 @@ export function App() {
     [sessions, activeSessionId]
   );
 
+  const [artifacts, setArtifacts] = useState<ArtifactItem[]>(
+    persisted.artifacts && persisted.artifacts.length > 0 ? persisted.artifacts : INITIAL_ARTIFACTS
+  );
+
   const [input, setInput] = useState("");
+  const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [totalTokens, setTotalTokens] = useState(0);
+  const streamAbortRef = useRef<AbortController | null>(null);
 
-  const [slots, setSlots] = useState<ModelSlotsConfig>(INITIAL_SLOTS);
+  const [slots, setSlots] = useState<ModelSlotsConfig>(persisted.slots ?? INITIAL_SLOTS);
   const [availableChatModels, setAvailableChatModels] = useState<ModelRef[]>(INITIAL_CHAT_MODELS);
-
-  // Composer inline model switcher value: "auto_delegate" or model id
-  const [selectedModelValue, setSelectedModelValue] = useState<string>("auto_delegate");
+  const [selectedModelValue, setSelectedModelValue] = useState<string>(
+    persisted.slots?.defaultChatMode === "direct" && persisted.slots?.defaultChatModel
+      ? persisted.slots.defaultChatModel.id
+      : "auto_delegate"
+  );
+  const [reasoningEffort, setReasoningEffort] = useState<ReasoningEffort>(
+    persisted.reasoningEffort ?? "Balanced"
+  );
 
   // Unified Settings modal
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -114,13 +274,20 @@ export function App() {
   const [recommendations, setRecommendations] = useState<Recommendation[]>([]);
   const [loadingRecs, setLoadingRecs] = useState(false);
 
-  // Rules & MCP
-  const [rules, setRules] = useState<WorkspaceRulesItem>({
-    filename: "SUPERFORGE.md",
-    content: "# Super Forge Workspace Rules\n- Keep changes minimal and verified.\n",
-  });
+  // Rules & MCP Plugins
+  const [rules, setRules] = useState<WorkspaceRulesItem>(
+    persisted.rules ?? {
+      filename: "SUPERFORGE.md",
+      content: "# Super Forge Project Rules\n- Prefer small, testable Rust and TypeScript modules.\n",
+    }
+  );
   const [rulesSavedNotice, setRulesSavedNotice] = useState(false);
   const [mcpPlugins, setMcpPlugins] = useState<McpPluginItem[]>([]);
+
+  // Scheduled Routines (flagship feature)
+  const [routines, setRoutines] = useState<ScheduledRoutine[]>([]);
+  const [runningRoutineId, setRunningRoutineId] = useState<string | null>(null);
+  const [routineError, setRoutineError] = useState<string | null>(null);
 
   // Dictation & Live mode
   const [dictationState, setDictationState] = useState<DictationState>("idle");
@@ -138,7 +305,7 @@ export function App() {
   // Artifact Canvas
   const [activeArtifact, setActiveArtifact] = useState<{ title: string; code: string } | null>(null);
 
-  // Quiet Command Palette (Ctrl+K / Ctrl+P)
+  // Quick Search / Command Palette (Ctrl+K / Ctrl+P / Sidebar Search)
   const [paletteOpen, setPaletteOpen] = useState(false);
 
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
@@ -146,6 +313,36 @@ export function App() {
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
   }, [theme]);
+
+  // Persist workspace state cleanly to localStorage
+  useEffect(() => {
+    try {
+      const payload: PersistedState = {
+        theme,
+        sessions,
+        activeSessionId,
+        projects,
+        activeProjectId,
+        artifacts,
+        slots,
+        reasoningEffort,
+        rules,
+      };
+      window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [
+    theme,
+    sessions,
+    activeSessionId,
+    projects,
+    activeProjectId,
+    artifacts,
+    slots,
+    reasoningEffort,
+    rules,
+  ]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -167,9 +364,15 @@ export function App() {
       .catch(() => {});
 
     fetchWorkspaceRules()
-      .then((r) => setRules(r))
+      .then((r) => {
+        if (!persisted.rules) setRules(r);
+      })
       .catch(() => {});
-  }, []);
+
+    fetchRoutines()
+      .then((list) => setRoutines(list))
+      .catch(() => {});
+  }, [persisted.rules]);
 
   // Load recommendations when Settings -> Models is open or slot/priority changes
   useEffect(() => {
@@ -194,6 +397,14 @@ export function App() {
     };
   }, [settingsOpen, settingsTab, recSlot, recPriority]);
 
+  const stopActiveStream = useCallback(() => {
+    if (streamAbortRef.current) {
+      streamAbortRef.current.abort();
+      streamAbortRef.current = null;
+    }
+    setIsStreaming(false);
+  }, []);
+
   const openSettings = useCallback((tab: SettingsTab = "models") => {
     setSettingsTab(tab);
     setSettingsOpen(true);
@@ -209,19 +420,24 @@ export function App() {
   );
 
   const handleNewChat = useCallback(() => {
-    const next = makeSession(sessions.length + 1);
+    stopActiveStream();
+    const next = makeSession("New chat", "main", activeProjectId);
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
+    setActiveView("chat");
     setActiveArtifact(null);
     setGatingNotice(null);
-  }, [sessions.length]);
+  }, [activeProjectId, stopActiveStream]);
 
   const handleDeleteSession = useCallback(
     (id: string) => {
+      if (id === activeSessionId) {
+        stopActiveStream();
+      }
       setSessions((prev) => {
         const remaining = prev.filter((s) => s.id !== id);
         if (remaining.length === 0) {
-          const fresh = makeSession(1);
+          const fresh = makeSession("New chat", "main", activeProjectId);
           setActiveSessionId(fresh.id);
           return [fresh];
         }
@@ -231,14 +447,20 @@ export function App() {
         return remaining;
       });
     },
-    [activeSessionId]
+    [activeProjectId, activeSessionId, stopActiveStream]
   );
+
+  const handleTogglePinSession = useCallback((id: string) => {
+    setSessions((prev) =>
+      prev.map((s) => (s.id === id ? { ...s, pinned: !s.pinned } : s))
+    );
+  }, []);
 
   const handleCreateCheckpoint = useCallback(() => {
     if (!activeSession) return;
     const count = activeSession.messages.length;
     const cp = {
-      id: `cp-${Date.now()}`,
+      id: nextUid("cp"),
       label: `Checkpoint #${activeSession.checkpoints.length + 1} (${count} msgs)`,
       messageCount: count,
       timestamp: nowLabel(),
@@ -258,95 +480,78 @@ export function App() {
       messages: s.messages.slice(0, latest.messageCount),
       updatedAt: nowLabel(),
     }));
-    return latest.label;
+    return true;
   }, [activeSession, updateActiveSession]);
 
-  const handleBranchSession = useCallback(
-    (fromMessageIndex?: number) => {
-      if (!activeSession) return;
-      const sliced =
-        typeof fromMessageIndex === "number"
-          ? activeSession.messages.slice(0, fromMessageIndex + 1)
-          : [...activeSession.messages];
-      const branchNum = sessions.length + 1;
-      const forked: ChatSessionItem = {
-        id: `chat-${Date.now()}-branch`,
-        title: activeSession.title === "New chat" ? `Branch ${branchNum}` : activeSession.title,
-        branchName: `branch-${branchNum}`,
-        parentBranchName: activeSession.branchName,
-        updatedAt: nowLabel(),
-        messages: sliced,
-        checkpoints: [],
-      };
-      setSessions((prev) => [forked, ...prev]);
-      setActiveSessionId(forked.id);
-      return forked.branchName;
-    },
-    [activeSession, sessions.length]
-  );
+  const handleBranchSession = useCallback(() => {
+    if (!activeSession) return;
+    const branchIndex = sessions.length + 1;
+    const branchName = `branch-${branchIndex}`;
+    const forked: ChatSessionItem = {
+      id: nextUid("chat"),
+      title:
+        activeSession.title === "New chat"
+          ? `Branch ${branchIndex}`
+          : `${activeSession.title} (${branchName})`,
+      branchName,
+      parentBranchName: activeSession.branchName,
+      projectId: activeSession.projectId,
+      pinned: false,
+      updatedAt: nowLabel(),
+      messages: [...activeSession.messages],
+      checkpoints: [...activeSession.checkpoints],
+    };
+    setSessions((prev) => [forked, ...prev]);
+    setActiveSessionId(forked.id);
+    setActiveView("chat");
+    return branchName;
+  }, [activeSession, sessions.length]);
 
   const appendSystemNote = useCallback(
     (content: string) => {
-      const msg: ChatMessageItem = {
-        id: `sys-${Date.now()}`,
-        role: "assistant",
-        content,
-        modelUsed: "system",
-        timestamp: nowLabel(),
-      };
       updateActiveSession((s) => ({
         ...s,
         updatedAt: nowLabel(),
-        messages: [...s.messages, msg],
+        messages: [
+          ...s.messages,
+          {
+            id: nextUid("sys"),
+            role: "assistant",
+            content,
+            modelUsed: "super-forge",
+            timestamp: nowLabel(),
+          },
+        ],
       }));
     },
     [updateActiveSession]
   );
 
-  const handleModelSwitcherChange = (val: string) => {
-    setSelectedModelValue(val);
-    if (val === "auto_delegate") {
-      setSlots((prev) => ({ ...prev, defaultChatMode: "auto_delegate" }));
-    } else {
-      const found = availableChatModels.find((m) => m.id === val) ?? null;
-      setSlots((prev) => ({
-        ...prev,
-        defaultChatMode: "direct",
-        defaultChatModel: found ?? prev.defaultChatModel,
-      }));
-    }
-  };
-
-  const handleActivateModel = (slot: CatalogSlot, model: ModelRef) => {
+  const handleActivateModel = (slot: CatalogSlot, modelRef: ModelRef) => {
     setSlots((prev) => {
-      if (slot === "chat") {
-        return { ...prev, defaultChatModel: model };
-      }
-      if (slot === "decision") {
-        return { ...prev, decisionModel: model };
-      }
-      if (slot === "stt") {
-        return { ...prev, sttModel: model };
-      }
-      if (slot === "tts") {
-        return { ...prev, ttsModel: model };
-      }
-      return { ...prev, multimodalModel: model };
+      if (slot === "chat") return { ...prev, defaultChatModel: modelRef };
+      if (slot === "decision") return { ...prev, decisionModel: modelRef };
+      if (slot === "stt") return { ...prev, sttModel: modelRef };
+      if (slot === "tts") return { ...prev, ttsModel: modelRef };
+      return { ...prev, multimodalModel: modelRef };
     });
 
     if (slot === "chat") {
       setAvailableChatModels((prev) =>
-        prev.some((m) => m.id === model.id) ? prev : [model, ...prev]
+        prev.some((m) => m.id === modelRef.id) ? prev : [modelRef, ...prev]
       );
     }
-    if (slot === "stt" || slot === "multimodal") {
+    if (slot === "stt" || slot === "multimodal" || slot === "decision") {
       setGatingNotice(null);
     }
   };
 
   const handleClearSlot = (slot: CatalogSlot) => {
     setSlots((prev) => {
+      if (slot === "chat") return { ...prev, defaultChatModel: null };
+      if (slot === "decision") return { ...prev, decisionModel: null };
       if (slot === "stt") return { ...prev, sttModel: null, ttsModel: null };
+      if (slot === "tts") return { ...prev, ttsModel: null };
       if (slot === "multimodal") {
         setLiveSessionActive(false);
         return { ...prev, multimodalModel: null };
@@ -416,15 +621,94 @@ export function App() {
     setLiveSessionActive((prev) => !prev);
   }, [slots.multimodalModel]);
 
+  // Scheduled Routines handlers
+  const handleCreateRoutine = async (input: {
+    name: string;
+    prompt: string;
+    project_path: string;
+    cadence: RoutineCadence;
+    model_slot: string;
+    safety_policy: RoutineSafetyPolicy;
+  }) => {
+    setRoutineError(null);
+    try {
+      const created = await createRoutine(input);
+      setRoutines((prev) => [created, ...prev]);
+    } catch (err) {
+      setRoutineError(err instanceof Error ? err.message : "Failed to create routine");
+    }
+  };
+
+  const handleToggleRoutine = async (id: string) => {
+    setRoutineError(null);
+    try {
+      const res = await toggleRoutine(id);
+      setRoutines((prev) =>
+        prev.map((r) => (r.id === id ? { ...r, enabled: res.enabled } : r))
+      );
+    } catch (err) {
+      setRoutineError(err instanceof Error ? err.message : "Failed to toggle routine");
+    }
+  };
+
+  const handleRunRoutine = async (id: string) => {
+    setRoutineError(null);
+    setRunningRoutineId(id);
+    try {
+      const run = await runRoutineNow(id);
+      setRoutines((prev) =>
+        prev.map((r) =>
+          r.id === id
+            ? {
+                ...r,
+                last_run_at_ms: run.started_at_ms,
+                run_history: [run, ...r.run_history].slice(0, 25),
+              }
+            : r
+        )
+      );
+      if (run.artifact) {
+        const newArt: ArtifactItem = {
+          id: nextUid("art"),
+          title: run.artifact.title,
+          language: run.artifact.language,
+          code: run.artifact.content,
+          source: "routine",
+          updatedAt: shortDateLabel(),
+          accent: "emerald",
+        };
+        setArtifacts((prev) => [newArt, ...prev.filter((a) => a.title !== newArt.title)].slice(0, 12));
+      }
+    } catch (err) {
+      setRoutineError(err instanceof Error ? err.message : "Failed to run routine");
+    } finally {
+      setRunningRoutineId(null);
+    }
+  };
+
+  const handleDeleteRoutine = async (id: string) => {
+    setRoutineError(null);
+    try {
+      await deleteRoutine(id);
+      setRoutines((prev) => prev.filter((r) => r.id !== id));
+    } catch (err) {
+      setRoutineError(err instanceof Error ? err.message : "Failed to delete routine");
+    }
+  };
+
+  const handleOpenRoutineArtifact = (art: RoutineArtifact) => {
+    setActiveArtifact({ title: art.title, code: art.content });
+  };
+
   const handleSubmit = async () => {
-    const prompt = input.trim();
-    if (!prompt || isStreaming || !activeSession) return;
+    const rawPrompt = input.trim();
+    if (!rawPrompt || isStreaming || !activeSession) return;
     setInput("");
     setGatingNotice(null);
 
     // Handle slash commands locally
-    if (prompt.startsWith("/")) {
-      const cmd = prompt.split(/\s+/)[0].toLowerCase();
+    if (rawPrompt.startsWith("/")) {
+      const cmd = rawPrompt.split(/\s+/)[0].toLowerCase();
       if (cmd === "/help") {
         appendSystemNote(
           SLASH_COMMANDS.map((c) => `${c.command} — ${c.description}`).join("\n")
@@ -432,12 +716,17 @@ export function App() {
         return;
       }
       if (cmd === "/clear") {
+        stopActiveStream();
         updateActiveSession((s) => ({ ...s, messages: [], updatedAt: nowLabel() }));
         setActiveArtifact(null);
         return;
       }
       if (cmd === "/settings") {
         openSettings("models");
+        return;
+      }
+      if (cmd === "/scheduled") {
+        setActiveView("scheduled");
         return;
       }
       if (cmd === "/checkpoint") {
@@ -461,17 +750,37 @@ export function App() {
       }
     }
 
+    // Polite capability gate if Auto-Delegate is selected without a Decision Model
+    if (selectedModelValue === "auto_delegate" && !slots.decisionModel) {
+      setGatingNotice({
+        feature: "Auto-Delegate Routing",
+        message:
+          "Auto-Delegate requires an active Decision Model. Activate one in Settings → Models or pick a direct chat model.",
+        targetSlot: "decision",
+      });
+      setInput(rawPrompt);
+      return;
+    }
+
+    const contextPrefix =
+      attachedFiles.length > 0
+        ? `[Context: ${attachedFiles.map((f) => `@${f}`).join(", ")}]\n`
+        : "";
+    const prompt = `${contextPrefix}${rawPrompt}`;
+    setAttachedFiles([]);
+
+    const targetSessionId = activeSession.id;
     const userMsg: ChatMessageItem = {
-      id: `u-${Date.now()}`,
+      id: nextUid("u"),
       role: "user",
       content: prompt,
       timestamp: nowLabel(),
     };
 
-    const assistantId = `a-${Date.now() + 1}`;
+    const assistantId = nextUid("a");
     const isFirstMessage = activeSession.messages.length === 0;
     const derivedTitle = isFirstMessage
-      ? prompt.slice(0, 36) + (prompt.length > 36 ? "…" : "")
+      ? rawPrompt.slice(0, 36) + (rawPrompt.length > 36 ? "…" : "")
       : activeSession.title;
 
     let targetModelId =
@@ -480,24 +789,32 @@ export function App() {
         : selectedModelValue;
     let routedVia: string | undefined;
 
+    const abortController = new AbortController();
+    streamAbortRef.current = abortController;
     setIsStreaming(true);
 
-    updateActiveSession((s) => ({
-      ...s,
-      title: derivedTitle,
-      updatedAt: nowLabel(),
-      messages: [
-        ...s.messages,
-        userMsg,
-        {
-          id: assistantId,
-          role: "assistant",
-          content: "",
-          streaming: true,
-          timestamp: nowLabel(),
-        },
-      ],
-    }));
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === targetSessionId
+          ? {
+              ...s,
+              title: derivedTitle,
+              updatedAt: nowLabel(),
+              messages: [
+                ...s.messages,
+                userMsg,
+                {
+                  id: assistantId,
+                  role: "assistant",
+                  content: "",
+                  streaming: true,
+                  timestamp: nowLabel(),
+                },
+              ],
+            }
+          : s
+      )
+    );
 
     try {
       if (selectedModelValue === "auto_delegate" && slots.decisionModel) {
@@ -505,37 +822,44 @@ export function App() {
           const decision = await routeTaskViaDecisionModel(
             slots.decisionModel.id,
             prompt,
-            availableChatModels.map((m) => m.id)
+            availableChatModels.map((m) => m.id),
+            abortController.signal
           );
           if (decision?.target_model) {
             targetModelId = decision.target_model;
             routedVia = `Auto-Delegate → ${decision.target_model}`;
           }
-        } catch {
+        } catch (err) {
+          if (abortController.signal.aborted) throw err;
           routedVia = `Auto-Delegate → ${targetModelId}`;
         }
       }
 
-      const result = await streamChatCompletion(targetModelId, prompt, (delta) => {
-        setSessions((prev) =>
-          prev.map((s) => {
-            if (s.id !== activeSession.id) return s;
-            return {
-              ...s,
-              messages: s.messages.map((m) =>
-                m.id === assistantId ? { ...m, content: m.content + delta } : m
-              ),
-            };
-          })
-        );
-      });
+      const result = await streamChatCompletion(
+        targetModelId,
+        prompt,
+        (delta) => {
+          setSessions((prev) =>
+            prev.map((s) => {
+              if (s.id !== targetSessionId) return s;
+              return {
+                ...s,
+                messages: s.messages.map((m) =>
+                  m.id === assistantId ? { ...m, content: m.content + delta } : m
+                ),
+              };
+            })
+          );
+        },
+        abortController.signal
+      );
 
-      const artifact = extractFirstCodeBlock(result.content);
+      const extracted = extractFirstCodeBlock(result.content);
       setTotalTokens((t) => t + result.totalTokens);
 
       setSessions((prev) =>
         prev.map((s) => {
-          if (s.id !== activeSession.id) return s;
+          if (s.id !== targetSessionId) return s;
           return {
             ...s,
             updatedAt: nowLabel(),
@@ -546,8 +870,8 @@ export function App() {
                     content: result.content,
                     modelUsed: result.model,
                     routedVia,
-                    artifactCode: artifact?.code,
-                    artifactTitle: artifact?.title,
+                    artifactCode: extracted?.code,
+                    artifactTitle: extracted?.title,
                     streaming: false,
                   }
                 : m
@@ -556,21 +880,34 @@ export function App() {
         })
       );
 
-      if (artifact) {
-        setActiveArtifact(artifact);
+      if (extracted) {
+        setActiveArtifact({ title: extracted.title, code: extracted.code });
+        const newArt: ArtifactItem = {
+          id: nextUid("art"),
+          title: extracted.title,
+          language: extracted.language,
+          code: extracted.code,
+          source: "chat",
+          updatedAt: shortDateLabel(),
+          accent: "blue",
+        };
+        setArtifacts((prev) => [newArt, ...prev.filter((a) => a.title !== newArt.title)].slice(0, 12));
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : "Request failed";
+      const aborted = abortController.signal.aborted;
+      const errText = aborted
+        ? "Generation stopped."
+        : `Unable to reach local model endpoint (${err instanceof Error ? err.message : "offline"}).`;
       setSessions((prev) =>
         prev.map((s) => {
-          if (s.id !== activeSession.id) return s;
+          if (s.id !== targetSessionId) return s;
           return {
             ...s,
             messages: s.messages.map((m) =>
               m.id === assistantId
                 ? {
                     ...m,
-                    content: `Unable to reach model backend (${message}). Start sf-mock-server or configure a runtime in Settings → Models.`,
+                    content: m.content ? `${m.content}\n\n[${errText}]` : errText,
                     streaming: false,
                   }
                 : m
@@ -579,242 +916,375 @@ export function App() {
         })
       );
     } finally {
+      if (streamAbortRef.current === abortController) {
+        streamAbortRef.current = null;
+      }
       setIsStreaming(false);
     }
   };
 
-  // Keyboard shortcuts (Ctrl+K / Ctrl+P command palette, Esc cancel/close)
+  // Global keyboard shortcuts (Ctrl/Cmd+K or Ctrl/Cmd+P for Search/Command Palette, Esc for Dictation)
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
+    const onKey = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "p")) {
         e.preventDefault();
-        setPaletteOpen((open) => !open);
-      } else if (e.key === "Escape") {
-        if (dictationState !== "idle") {
-          cancelDictation();
-        } else if (paletteOpen) {
-          setPaletteOpen(false);
-        } else if (settingsOpen) {
-          setSettingsOpen(false);
-        }
+        setPaletteOpen((v) => !v);
+      } else if (e.key === "Escape" && dictationState !== "idle") {
+        cancelDictation();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [dictationState, cancelDictation, paletteOpen, settingsOpen]);
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dictationState, cancelDictation]);
 
   const paletteActions: PaletteAction[] = useMemo(
     () => [
-      { id: "new-chat", label: "New chat", section: "Chats", onRun: handleNewChat },
-      { id: "toggle-sidebar", label: "Toggle chat sidebar", section: "View", onRun: () => setSidebarCollapsed((c) => !c) },
-      { id: "settings-models", label: "Settings: Models & Recommender", section: "Settings", onRun: () => openSettings("models") },
-      { id: "settings-appearance", label: "Settings: Appearance (Dark / Light)", section: "Settings", onRun: () => openSettings("appearance") },
-      { id: "settings-rules", label: "Settings: Rules & Memory", section: "Settings", onRun: () => openSettings("rules") },
-      { id: "settings-mcp", label: "Settings: MCP Plugins", section: "Settings", onRun: () => openSettings("mcp") },
-      { id: "settings-dictation", label: "Settings: Dictation", section: "Settings", onRun: () => openSettings("dictation") },
-      { id: "checkpoint", label: "Save checkpoint", section: "Session", onRun: () => { handleCreateCheckpoint(); } },
-      { id: "branch", label: "Fork current chat branch", section: "Session", onRun: () => { handleBranchSession(); } },
+      { id: "new", label: "New chat", section: "Chat", onRun: handleNewChat },
+      { id: "scheduled", label: "Open Scheduled Routines", section: "Workspace", onRun: () => setActiveView("scheduled") },
+      { id: "artifacts", label: "Open Artifacts Gallery", section: "Workspace", onRun: () => setActiveView("artifacts") },
+      { id: "projects", label: "Open Projects", section: "Workspace", onRun: () => setActiveView("projects") },
+      { id: "settings-models", label: "Models & Recommender", section: "Settings", onRun: () => openSettings("models") },
+      { id: "settings-appearance", label: "Appearance (Dark / Light)", section: "Settings", onRun: () => openSettings("appearance") },
+      { id: "settings-rules", label: "SUPERFORGE.md Rules", section: "Settings", onRun: () => openSettings("rules") },
+      { id: "settings-mcp", label: "MCP Plugins", section: "Settings", onRun: () => openSettings("mcp") },
+      { id: "branch", label: "Fork current chat branch", section: "Chat", onRun: () => { handleBranchSession(); } },
+      { id: "checkpoint", label: "Save rewind checkpoint", section: "Chat", onRun: () => { handleCreateCheckpoint(); } },
+      ...sessions.slice(0, 6).map((s) => ({
+        id: `jump-${s.id}`,
+        label: s.title,
+        section: "Recents",
+        onRun: () => {
+          setActiveSessionId(s.id);
+          setActiveView("chat");
+        },
+      })),
     ],
-    [handleNewChat, openSettings, handleCreateCheckpoint, handleBranchSession]
+    [handleNewChat, openSettings, handleBranchSession, handleCreateCheckpoint, sessions]
   );
 
-  const activeSlotsCount = [
-    slots.defaultChatModel,
-    slots.decisionModel,
-    slots.sttModel,
-    slots.multimodalModel,
-  ].filter(Boolean).length;
-
-  const isEmptyChat = !activeSession || activeSession.messages.length === 0;
+  const isEmptyHome = activeView === "chat" && (activeSession?.messages.length ?? 0) === 0;
 
   return (
     <div className="app-shell" data-theme={theme} data-testid="app-shell">
       <ChatSidebar
-        sessions={sessions}
-        activeSessionId={activeSession?.id ?? ""}
         collapsed={sidebarCollapsed}
-        onToggleCollapse={() => setSidebarCollapsed((c) => !c)}
+        onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
+        workspaceMode={workspaceMode}
+        onChangeWorkspaceMode={setWorkspaceMode}
+        activeView={activeView}
+        onSelectView={(v) => setActiveView(v)}
+        sessions={sessions}
+        projects={projects}
+        activeSessionId={activeSession?.id ?? ""}
+        activeProjectId={activeProjectId}
+        routineCount={routines.filter((r) => r.enabled).length}
+        artifactCount={artifacts.length}
+        onNewChat={handleNewChat}
         onSelectSession={(id) => {
           setActiveSessionId(id);
+          setActiveView("chat");
           setActiveArtifact(null);
         }}
-        onNewChat={handleNewChat}
+        onTogglePinSession={handleTogglePinSession}
         onDeleteSession={handleDeleteSession}
+        onSelectProject={(id) => {
+          setActiveProjectId(id);
+          setActiveView("projects");
+        }}
+        onOpenSearch={() => setPaletteOpen(true)}
         onOpenSettings={() => openSettings("models")}
       />
 
-      <div className="workspace-column">
-        {gatingNotice && (
-          <div className="gating-banner" data-testid="gating-banner" role="alert">
-            <span>
-              <strong>{gatingNotice.feature}:</strong> {gatingNotice.message}
-            </span>
-            <div className="gating-actions">
+      <div className="main-area">
+        <main className="chat-column">
+          {gatingNotice && (
+            <div className="gating-banner" role="status" data-testid="gating-banner">
+              <div>
+                <strong>{gatingNotice.feature} is inactive.</strong> {gatingNotice.message}
+              </div>
+              <div className="gating-actions">
+                <button
+                  type="button"
+                  className="primary-btn"
+                  onClick={() => {
+                    setRecSlot(gatingNotice.targetSlot);
+                    openSettings("models");
+                  }}
+                  data-testid="gating-open-settings-btn"
+                >
+                  Open Settings
+                </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => setGatingNotice(null)}
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          )}
+
+          {liveSessionActive && (
+            <div className="live-banner" data-testid="live-banner">
+              <span>Live multimodal session active ({slots.multimodalModel?.displayName})</span>
               <button
                 type="button"
-                className="primary-sm-btn"
-                data-testid="gating-open-settings-btn"
-                onClick={() => {
-                  setRecSlot(gatingNotice.targetSlot);
-                  openSettings("models");
-                }}
+                className="ghost-btn"
+                onClick={() => setLiveSessionActive(false)}
               >
-                Open Settings → Models
-              </button>
-              <button
-                type="button"
-                className="icon-btn"
-                aria-label="Dismiss notice"
-                onClick={() => setGatingNotice(null)}
-              >
-                ×
+                End Live
               </button>
             </div>
-          </div>
-        )}
+          )}
 
-        {liveSessionActive && (
-          <div className="live-banner" data-testid="live-session-banner">
-            <span className="live-dot" />
-            <span>
-              Live multimodal active ({slots.multimodalModel?.displayName}) — audio, video & image stream ready.
-            </span>
-            <button
-              type="button"
-              className="subtle-btn"
-              onClick={() => setLiveSessionActive(false)}
-            >
-              End Live
-            </button>
-          </div>
-        )}
+          {activeView === "scheduled" && (
+            <ScheduledRoutinesView
+              routines={routines}
+              projects={projects}
+              availableModels={availableChatModels}
+              runningId={runningRoutineId}
+              errorMsg={routineError}
+              onCreateRoutine={handleCreateRoutine}
+              onToggleRoutine={handleToggleRoutine}
+              onRunRoutine={handleRunRoutine}
+              onDeleteRoutine={handleDeleteRoutine}
+              onOpenArtifact={handleOpenRoutineArtifact}
+            />
+          )}
 
-        <div className={`workspace-body ${activeArtifact ? "with-artifact" : ""}`}>
-          <main className="chat-stage">
-            {isEmptyChat ? (
-              <div className="empty-home" data-testid="empty-home">
-                <div className="empty-hero">
-                  <h1 className="hero-title">Super Forge</h1>
-                  <p className="hero-subtitle">Local-first AI workspace</p>
+          {activeView === "artifacts" && (
+            <ArtifactsGalleryView
+              artifacts={artifacts}
+              onOpenArtifact={(a) => setActiveArtifact({ title: a.title, code: a.code })}
+            />
+          )}
+
+          {activeView === "projects" && (
+            <ProjectsView
+              projects={projects}
+              activeProjectId={activeProjectId}
+              onSelectProject={setActiveProjectId}
+              onTogglePinProject={(id) =>
+                setProjects((prev) =>
+                  prev.map((p) => (p.id === id ? { ...p, pinned: !p.pinned } : p))
+                )
+              }
+              onStartChatInProject={(id) => {
+                setActiveProjectId(id);
+                handleNewChat();
+              }}
+            />
+          )}
+
+          {activeView === "plugins" && (
+            <PluginsView
+              plugins={mcpPlugins}
+              onTogglePlugin={(id) =>
+                setMcpPlugins((prev) =>
+                  prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p))
+                )
+              }
+            />
+          )}
+
+          {activeView === "chat" && isEmptyHome && (
+            <div className="home-center" data-testid="home-center">
+              <div className="home-heading-row">
+                <span className="forge-emblem" aria-hidden="true">❖</span>
+                <h1 className="home-title">SUPER FORGE</h1>
+              </div>
+
+              <Composer
+                value={input}
+                onChange={setInput}
+                onSubmit={handleSubmit}
+                onStopStreaming={stopActiveStream}
+                disabled={isStreaming}
+                isStreaming={isStreaming}
+                centered
+                selectedModelValue={selectedModelValue}
+                onChangeModelValue={setSelectedModelValue}
+                availableModels={availableChatModels}
+                reasoningEffort={reasoningEffort}
+                onChangeReasoningEffort={setReasoningEffort}
+                projects={projects}
+                activeProjectId={activeProjectId}
+                onChangeProject={setActiveProjectId}
+                attachedFiles={attachedFiles}
+                onAttachFile={(f) =>
+                  setAttachedFiles((prev) => (prev.includes(f) ? prev : [...prev, f]))
+                }
+                onRemoveAttachedFile={(f) =>
+                  setAttachedFiles((prev) => prev.filter((item) => item !== f))
+                }
+                dictationState={dictationState}
+                onTriggerDictation={handleTriggerDictation}
+                liveSessionActive={liveSessionActive}
+                onTriggerLiveMode={handleTriggerLiveMode}
+              />
+
+              {/* Recent Artifacts strip directly below composer bar */}
+              <div className="recent-artifacts-strip" data-testid="recent-artifacts">
+                <div className="recent-artifacts-header">
+                  <span>Recent artifacts</span>
+                  <button
+                    type="button"
+                    className="text-link-btn"
+                    onClick={() => setActiveView("artifacts")}
+                    data-testid="view-all-artifacts-btn"
+                  >
+                    View all
+                  </button>
                 </div>
-                <div className="empty-composer-wrap">
-                  <Composer
-                    value={input}
-                    onChange={setInput}
-                    onSubmit={handleSubmit}
-                    disabled={isStreaming}
-                    selectedModelValue={selectedModelValue}
-                    availableChatModels={availableChatModels}
-                    onModelChange={handleModelSwitcherChange}
-                    dictationState={dictationState}
-                    sttActive={Boolean(slots.sttModel)}
-                    multimodalActive={Boolean(slots.multimodalModel)}
-                    onTriggerDictation={handleTriggerDictation}
-                    onTriggerLiveMode={handleTriggerLiveMode}
-                  />
+                <div className="recent-artifacts-grid">
+                  {artifacts.slice(0, 3).map((art) => (
+                    <button
+                      key={art.id}
+                      type="button"
+                      className={`artifact-card accent-${art.accent}`}
+                      onClick={() => setActiveArtifact({ title: art.title, code: art.code })}
+                      data-testid={`recent-artifact-${art.id}`}
+                    >
+                      <div className="artifact-card-preview">
+                        <pre>{art.code.slice(0, 140)}</pre>
+                      </div>
+                      <div className="artifact-card-footer">
+                        <span className="artifact-card-title">{art.title}</span>
+                        <span className="artifact-card-meta">{art.updatedAt}</span>
+                      </div>
+                    </button>
+                  ))}
                 </div>
               </div>
-            ) : (
-              <>
-                <div className="messages-scroll" data-testid="messages-list">
-                  <div className="messages-inner">
-                    {activeSession.messages.map((msg, idx) => (
-                      <article
-                        key={msg.id}
-                        className={`message-item role-${msg.role}`}
-                        data-testid={`message-${msg.role}`}
-                      >
-                        <div className="message-header">
-                          <span className="message-author">
+            </div>
+          )}
+
+          {activeView === "chat" && !isEmptyHome && (
+            <>
+              <header className="chat-header">
+                <div className="chat-header-title">
+                  <span>{activeSession.title}</span>
+                  {activeSession.branchName !== "main" && (
+                    <span className="chat-branch-pill">{activeSession.branchName}</span>
+                  )}
+                  <span className="chat-mode-tag">
+                    {workspaceMode === "code" ? "Code" : "Chat"}
+                  </span>
+                </div>
+                <div className="chat-header-actions">
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => handleBranchSession()}
+                    title="Fork conversation into a new branch"
+                    data-testid="fork-chat-btn"
+                  >
+                    Fork
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => {
+                      const label = handleCreateCheckpoint();
+                      if (label) appendSystemNote(`Saved ${label}.`);
+                    }}
+                    title="Save rewind checkpoint"
+                    data-testid="checkpoint-btn"
+                  >
+                    Checkpoint
+                  </button>
+                  {totalTokens > 0 && (
+                    <span className="token-pill">{totalTokens} tok</span>
+                  )}
+                </div>
+              </header>
+
+              <div className="messages-scroll" data-testid="messages-list">
+                <div className="messages-inner">
+                  {activeSession.messages.map((msg) => (
+                    <article
+                      key={msg.id}
+                      className={`message-row ${msg.role}`}
+                      data-testid={`message-${msg.role}`}
+                    >
+                      <div className="message-bubble">
+                        <div className="message-meta">
+                          <span className="message-role">
                             {msg.role === "user" ? "You" : "Super Forge"}
                           </span>
                           {msg.routedVia && (
-                            <span className="message-meta-pill">{msg.routedVia}</span>
+                            <span className="message-tag">{msg.routedVia}</span>
                           )}
-                          {!msg.routedVia && msg.modelUsed && msg.modelUsed !== "system" && (
-                            <span className="message-meta-pill">{msg.modelUsed}</span>
+                          {!msg.routedVia && msg.modelUsed && (
+                            <span className="message-tag">{msg.modelUsed}</span>
                           )}
                           <span className="message-time">{msg.timestamp}</span>
                         </div>
-
-                        <div className="message-body">{msg.content || (msg.streaming ? "…" : "")}</div>
-
-                        {!msg.streaming && (
-                          <div className="message-actions">
-                            {msg.artifactCode && (
-                              <button
-                                type="button"
-                                className="msg-action-btn"
-                                onClick={() =>
-                                  setActiveArtifact({
-                                    title: msg.artifactTitle ?? "artifact.code",
-                                    code: msg.artifactCode!,
-                                  })
-                                }
-                              >
-                                Open Artifact
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              className="msg-action-btn"
-                              onClick={() => handleBranchSession(idx)}
-                            >
-                              Fork
-                            </button>
-                            <button
-                              type="button"
-                              className="msg-action-btn"
-                              onClick={() => { handleCreateCheckpoint(); }}
-                            >
-                              Checkpoint
-                            </button>
-                          </div>
+                        <div className="message-content">
+                          {msg.content || (msg.streaming ? "Thinking…" : "")}
+                        </div>
+                        {msg.artifactCode && msg.artifactTitle && (
+                          <button
+                            type="button"
+                            className="artifact-chip"
+                            onClick={() =>
+                              setActiveArtifact({
+                                title: msg.artifactTitle!,
+                                code: msg.artifactCode!,
+                              })
+                            }
+                          >
+                            Open Artifact: {msg.artifactTitle}
+                          </button>
                         )}
-                      </article>
-                    ))}
-                    <div ref={messagesEndRef} />
-                  </div>
+                      </div>
+                    </article>
+                  ))}
+                  <div ref={messagesEndRef} />
                 </div>
+              </div>
 
-                <div className="docked-composer-wrap">
-                  <Composer
-                    value={input}
-                    onChange={setInput}
-                    onSubmit={handleSubmit}
-                    disabled={isStreaming}
-                    selectedModelValue={selectedModelValue}
-                    availableChatModels={availableChatModels}
-                    onModelChange={handleModelSwitcherChange}
-                    dictationState={dictationState}
-                    sttActive={Boolean(slots.sttModel)}
-                    multimodalActive={Boolean(slots.multimodalModel)}
-                    onTriggerDictation={handleTriggerDictation}
-                    onTriggerLiveMode={handleTriggerLiveMode}
-                  />
-                </div>
-              </>
-            )}
-          </main>
-
-          {activeArtifact && (
-            <ArtifactCanvas
-              title={activeArtifact.title}
-              code={activeArtifact.code}
-              onClose={() => setActiveArtifact(null)}
-            />
+              <div className="chat-composer-dock">
+                <Composer
+                  value={input}
+                  onChange={setInput}
+                  onSubmit={handleSubmit}
+                  onStopStreaming={stopActiveStream}
+                  disabled={isStreaming}
+                  isStreaming={isStreaming}
+                  selectedModelValue={selectedModelValue}
+                  onChangeModelValue={setSelectedModelValue}
+                  availableModels={availableChatModels}
+                  reasoningEffort={reasoningEffort}
+                  onChangeReasoningEffort={setReasoningEffort}
+                  projects={projects}
+                  activeProjectId={activeProjectId}
+                  onChangeProject={setActiveProjectId}
+                  attachedFiles={attachedFiles}
+                  onAttachFile={(f) =>
+                    setAttachedFiles((prev) => (prev.includes(f) ? prev : [...prev, f]))
+                  }
+                  onRemoveAttachedFile={(f) =>
+                    setAttachedFiles((prev) => prev.filter((item) => item !== f))
+                  }
+                  dictationState={dictationState}
+                  onTriggerDictation={handleTriggerDictation}
+                  liveSessionActive={liveSessionActive}
+                  onTriggerLiveMode={handleTriggerLiveMode}
+                />
+              </div>
+            </>
           )}
-        </div>
+        </main>
 
-        <footer className="telemetry-footer" data-testid="telemetry-footer">
-          <span>{hardwareSummary}</span>
-          <span className="telemetry-sep">·</span>
-          <span>{activeSlotsCount}/4 slots active</span>
-          <span className="telemetry-sep">·</span>
-          <span>{totalTokens} tokens</span>
-          <span className="telemetry-spacer" />
-          <span>v0.1.0</span>
-        </footer>
+        {activeArtifact && (
+          <ArtifactCanvas
+            title={activeArtifact.title}
+            code={activeArtifact.code}
+            onClose={() => setActiveArtifact(null)}
+          />
+        )}
       </div>
 
       <SettingsModal
