@@ -1,0 +1,19 @@
+[package]
+name = "sf-mock-server"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+axum = { workspace = true }
+bytes = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sf-core = { path = "../sf-core" }
+sf-decision = { path = "../sf-decision" }
+sf-dictation = { path = "../sf-dictation" }
+sf-models = { path = "../sf-models" }
+sha2 = { workspace = true }
+tokio = { workspace = true }
+tower-http = { workspace = true }

@@ -1,0 +1,348 @@
+use serde::{Deserialize, Serialize};
+use sf_core::SlotKind;
+use sf_models::Recommendation;
+use thiserror::Error;
+
+use crate::provider::{ChatMessage, CompletionRequest, ModelProvider, ProviderError};
+
+#[derive(Debug, Error)]
+pub enum DecisionError {
+    #[error("provider error: {0}")]
+    Provider(#[from] ProviderError),
+    #[error("no candidate models available")]
+    NoCandidates,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RouteDecision {
+    pub target_model: String,
+    pub slot: SlotKind,
+    pub rationale: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandVerdict {
+    Allow,
+    AskUser,
+    Deny,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommandReview {
+    pub verdict: CommandVerdict,
+    pub reason: String,
+    pub reviewed_by: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MidLevelDecision {
+    pub choice: String,
+    pub confidence: f32,
+    pub rationale: String,
+}
+
+pub struct DecisionEngine<P: ModelProvider> {
+    provider: P,
+    decision_model_id: String,
+}
+
+impl<P: ModelProvider> DecisionEngine<P> {
+    pub fn new(provider: P, decision_model_id: impl Into<String>) -> Self {
+        Self {
+            provider,
+            decision_model_id: decision_model_id.into(),
+        }
+    }
+
+    pub async fn route_task(
+        &self,
+        prompt: &str,
+        available_models: &[String],
+    ) -> Result<RouteDecision, DecisionError> {
+        if available_models.is_empty() {
+            return Err(DecisionError::NoCandidates);
+        }
+
+        let resp = self
+            .provider
+            .complete(CompletionRequest {
+                model: self.decision_model_id.clone(),
+                messages: vec![
+                    ChatMessage::system(
+                        r#"ROUTE_TASK: Return strict JSON {"target_model": string, "slot": "default_chat"|"multimodal"|"decision", "rationale": string}"#,
+                    ),
+                    ChatMessage::user(format!(
+                        "Available models: {}\nUser task: {}",
+                        available_models.join(", "),
+                        prompt
+                    )),
+                ],
+                temperature: Some(0.0),
+                max_tokens: Some(160),
+            })
+            .await?;
+
+        if let Ok(parsed) = serde_json::from_str::<RouteDecision>(resp.content.trim()) {
+            if available_models.contains(&parsed.target_model) {
+                return Ok(parsed);
+            }
+        }
+
+        Ok(RouteDecision {
+            target_model: available_models[0].clone(),
+            slot: SlotKind::DefaultChat,
+            rationale: "Fallback to primary available model".into(),
+        })
+    }
+
+    pub async fn refine_recommendation(
+        &self,
+        hw_summary: &str,
+        candidates: &[Recommendation],
+    ) -> Result<String, DecisionError> {
+        if candidates.is_empty() {
+            return Err(DecisionError::NoCandidates);
+        }
+        let summary_list: Vec<String> = candidates
+            .iter()
+            .take(3)
+            .map(|r| format!("{} (score={}, {})", r.entry.id, r.score, r.reason))
+            .collect();
+
+        let resp = self
+            .provider
+            .complete(CompletionRequest {
+                model: self.decision_model_id.clone(),
+                messages: vec![
+                    ChatMessage::system("REFINE_RECOMMENDATION: Pick the best model id from candidates and explain concisely."),
+                    ChatMessage::user(format!("Hardware: {}\nCandidates:\n{}", hw_summary, summary_list.join("\n"))),
+                ],
+                temperature: Some(0.1),
+                max_tokens: Some(120),
+            })
+            .await?;
+
+        Ok(resp.content.trim().to_string())
+    }
+
+    pub async fn evaluate_mid_level(
+        &self,
+        question: &str,
+        options: &[String],
+    ) -> Result<MidLevelDecision, DecisionError> {
+        if options.is_empty() {
+            return Err(DecisionError::NoCandidates);
+        }
+        let resp = self
+            .provider
+            .complete(CompletionRequest {
+                model: self.decision_model_id.clone(),
+                messages: vec![
+                    ChatMessage::system(
+                        r#"MID_LEVEL_DECISION: Return strict JSON {"choice": string, "confidence": number, "rationale": string}"#,
+                    ),
+                    ChatMessage::user(format!(
+                        "Question: {}\nOptions: {}",
+                        question,
+                        options.join(" | ")
+                    )),
+                ],
+                temperature: Some(0.0),
+                max_tokens: Some(160),
+            })
+            .await?;
+
+        if let Ok(parsed) = serde_json::from_str::<MidLevelDecision>(resp.content.trim()) {
+            return Ok(parsed);
+        }
+
+        Ok(MidLevelDecision {
+            choice: options[0].clone(),
+            confidence: 0.5,
+            rationale: "Defaulted to first option due to unstructured response".into(),
+        })
+    }
+
+    pub async fn review_command(
+        &self,
+        command: &str,
+        working_dir: &str,
+    ) -> Result<CommandReview, DecisionError> {
+        if let Some(fast) = deterministic_command_fast_path(command) {
+            return Ok(fast);
+        }
+
+        let resp = self
+            .provider
+            .complete(CompletionRequest {
+                model: self.decision_model_id.clone(),
+                messages: vec![
+                    ChatMessage::system(
+                        r#"REVIEW_COMMAND: Return strict JSON {"verdict": "allow"|"ask_user"|"deny", "reason": string}"#,
+                    ),
+                    ChatMessage::user(format!("cwd: {}\ncommand: {}", working_dir, command)),
+                ],
+                temperature: Some(0.0),
+                max_tokens: Some(128),
+            })
+            .await?;
+
+        #[derive(Deserialize)]
+        struct ModelVerdict {
+            verdict: CommandVerdict,
+            reason: String,
+        }
+
+        if let Ok(parsed) = serde_json::from_str::<ModelVerdict>(resp.content.trim()) {
+            return Ok(CommandReview {
+                verdict: parsed.verdict,
+                reason: parsed.reason,
+                reviewed_by: self.decision_model_id.clone(),
+            });
+        }
+
+        Ok(CommandReview {
+            verdict: CommandVerdict::AskUser,
+            reason: "Decision model returned unstructured output; requiring explicit user approval".into(),
+            reviewed_by: "fail_safe".into(),
+        })
+    }
+}
+
+pub fn deterministic_command_fast_path(command: &str) -> Option<CommandReview> {
+    let trimmed = command.trim();
+    let lower = trimmed.to_lowercase();
+
+    const DENY_PATTERNS: &[(&str, &str)] = &[
+        ("rm -rf /", "Refusing destructive root filesystem deletion"),
+        ("rm -fr /", "Refusing destructive root filesystem deletion"),
+        ("mkfs.", "Refusing filesystem formatting command"),
+        (":(){", "Refusing fork bomb"),
+        ("dd if=/dev/zero of=/dev/", "Refusing raw block device overwrite"),
+        ("| sh", "Refusing piped remote shell execution"),
+        ("| bash", "Refusing piped remote shell execution"),
+    ];
+
+    for (pat, reason) in DENY_PATTERNS {
+        if lower.contains(pat) {
+            return Some(CommandReview {
+                verdict: CommandVerdict::Deny,
+                reason: (*reason).into(),
+                reviewed_by: "deterministic_rule".into(),
+            });
+        }
+    }
+
+    let has_meta = [';', '&', '|', '>', '<', '\x60', '$', '\n']
+        .iter()
+        .any(|c| trimmed.contains(*c));
+    if !has_meta {
+        const SAFE_PREFIXES: &[&str] = &[
+            "ls",
+            "pwd",
+            "git status",
+            "git diff",
+            "git log",
+            "cargo test",
+            "cargo check",
+        ];
+        if SAFE_PREFIXES.iter().any(|p| trimmed == *p || trimmed.starts_with(&format!("{} ", p))) {
+            return Some(CommandReview {
+                verdict: CommandVerdict::Allow,
+                reason: "Read-only or local test command matched deterministic allowlist".into(),
+                reviewed_by: "deterministic_rule".into(),
+            });
+        }
+    }
+
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::provider::CompletionResponse;
+    use async_trait::async_trait;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    struct StubProvider {
+        reply: String,
+        calls: Arc<AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ModelProvider for StubProvider {
+        async fn complete(&self, req: CompletionRequest) -> Result<CompletionResponse, ProviderError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            Ok(CompletionResponse {
+                model: req.model,
+                content: self.reply.clone(),
+                prompt_tokens: 10,
+                completion_tokens: 10,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn fast_path_denies_destructive_and_allows_safe_without_calling_model() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = DecisionEngine::new(
+            StubProvider {
+                reply: r#"{"verdict":"allow","reason":"stub"}"#.into(),
+                calls: calls.clone(),
+            },
+            "qwen2.5-1.5b",
+        );
+
+        let deny = engine.review_command("rm -rf / --no-preserve-root", "/tmp").await.unwrap();
+        assert_eq!(deny.verdict, CommandVerdict::Deny);
+        assert_eq!(deny.reviewed_by, "deterministic_rule");
+
+        let allow = engine.review_command("cargo test --workspace", "/workspace/super-forge").await.unwrap();
+        assert_eq!(allow.verdict, CommandVerdict::Allow);
+        assert_eq!(allow.reviewed_by, "deterministic_rule");
+
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn ambiguous_command_delegates_to_decision_model() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = DecisionEngine::new(
+            StubProvider {
+                reply: r#"{"verdict":"ask_user","reason":"Modifies git remote state"}"#.into(),
+                calls: calls.clone(),
+            },
+            "qwen2.5-1.5b",
+        );
+
+        let review = engine.review_command("git push origin main", "/workspace/super-forge").await.unwrap();
+        assert_eq!(review.verdict, CommandVerdict::AskUser);
+        assert_eq!(review.reviewed_by, "qwen2.5-1.5b");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn routes_task_to_selected_model() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let engine = DecisionEngine::new(
+            StubProvider {
+                reply: r#"{"target_model":"qwen2.5-coder-7b-q4","slot":"default_chat","rationale":"Rust refactor task"}"#.into(),
+                calls,
+            },
+            "qwen2.5-1.5b",
+        );
+
+        let decision = engine
+            .route_task(
+                "Refactor the Rust audio ring buffer",
+                &["llama-3.2-3b-q4".into(), "qwen2.5-coder-7b-q4".into()],
+            )
+            .await
+            .unwrap();
+        assert_eq!(decision.target_model, "qwen2.5-coder-7b-q4");
+        assert_eq!(decision.slot, SlotKind::DefaultChat);
+    }
+}

@@ -1,0 +1,351 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use axum::{
+    body::Body,
+    extract::{Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::Response,
+    routing::{get, post},
+    Json, Router,
+};
+use bytes::Bytes;
+use serde::{Deserialize, Serialize};
+use sf_dictation::pass_a_deterministic;
+use sf_models::{
+    curated_catalog, detect_hardware, recommend_for_slot, CatalogSlot, PreferencePriority,
+    UserPreferences,
+};
+use sha2::{Digest, Sha256};
+use tower_http::cors::{Any, CorsLayer};
+
+#[derive(Clone)]
+pub struct MockServerState {
+    pub files: Arc<HashMap<String, Bytes>>,
+}
+
+impl Default for MockServerState {
+    fn default() -> Self {
+        let mut files = HashMap::new();
+        files.insert(
+            "qwen2.5-coder-7b-instruct-q4_k_m.gguf".into(),
+            Bytes::from_static(b"SF-MOCK-GGUF-QWEN2.5-CODER-7B-Q4KM-WEIGHTS-000111222333"),
+        );
+        files.insert(
+            "parakeet-tdt-0.6b.onnx".into(),
+            Bytes::from_static(b"SF-MOCK-ONNX-PARAKEET-TDT-0.6B-STT-WEIGHTS-444555666"),
+        );
+        Self {
+            files: Arc::new(files),
+        }
+    }
+}
+
+pub fn build_router(state: MockServerState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .route("/health", get(health))
+        .route("/v1/models", get(list_models))
+        .route("/v1/chat/completions", post(chat_completions))
+        .route("/mock-downloads/{file}", get(mock_download))
+        .route("/api/hardware", get(api_hardware))
+        .route("/api/catalog", get(api_catalog))
+        .route("/api/recommend", get(api_recommend))
+        .route("/api/dictation/cleanup", post(api_dictation_cleanup))
+        .layer(cors)
+        .with_state(state)
+}
+
+async fn health() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "status": "ok",
+        "service": "sf-mock-server",
+        "version": "0.1.0"
+    }))
+}
+
+async fn list_models() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "object": "list",
+        "data": [
+            { "id": "qwen2.5-coder-7b-q4", "object": "model", "owned_by": "super-forge-mock" },
+            { "id": "qwen2.5-1.5b-decision-q4", "object": "model", "owned_by": "super-forge-mock" },
+            { "id": "parakeet-tdt-0.6b-onnx", "object": "model", "owned_by": "super-forge-mock" },
+            { "id": "qwen2.5-omni-7b-q4", "object": "model", "owned_by": "super-forge-mock" }
+        ]
+    }))
+}
+
+#[derive(Deserialize)]
+struct ChatReqMessage {
+    role: String,
+    content: String,
+}
+
+#[derive(Deserialize)]
+struct ChatReq {
+    model: String,
+    messages: Vec<ChatReqMessage>,
+}
+
+async fn chat_completions(Json(req): Json<ChatReq>) -> Json<serde_json::Value> {
+    let sys = req
+        .messages
+        .iter()
+        .find(|m| m.role == "system")
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+    let user = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.content.as_str())
+        .unwrap_or("");
+
+    let content = if sys.contains("ROUTE_TASK") {
+        let lower = user.to_lowercase();
+        let (target, slot, rationale) = if lower.contains("image") || lower.contains("video") {
+            ("qwen2.5-omni-7b-q4", "multimodal", "Visual/audio input routed to Multimodal slot")
+        } else if lower.contains("quick") || lower.contains("classify") {
+            ("qwen2.5-1.5b-decision-q4", "decision", "Low-latency classification routed to Decision slot")
+        } else {
+            ("qwen2.5-coder-7b-q4", "default_chat", "Engineering & chat task routed to Default Chat slot")
+        };
+        serde_json::json!({
+            "target_model": target,
+            "slot": slot,
+            "rationale": rationale
+        })
+        .to_string()
+    } else if sys.contains("REVIEW_COMMAND") {
+        let lower = user.to_lowercase();
+        let (verdict, reason) = if lower.contains("push") || lower.contains("delete") {
+            ("ask_user", "Mutates shared or external state; confirm with user")
+        } else {
+            ("allow", "Scoped local development command")
+        };
+        serde_json::json!({ "verdict": verdict, "reason": reason }).to_string()
+    } else if sys.contains("MID_LEVEL_DECISION") {
+        serde_json::json!({
+            "choice": "proceed_with_local_cache",
+            "confidence": 0.91,
+            "rationale": "Local catalog cache is fresh and avoids blocking user"
+        })
+        .to_string()
+    } else if sys.contains("DICTATION_POLISH") {
+        let trimmed = user.trim();
+        let mut chars = trimmed.chars();
+        match chars.next() {
+            None => String::new(),
+            Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+        }
+    } else if user.to_lowercase().contains("artifact") {
+        format!(
+            "Generated artifact for your request: \"{}\"\n\n```tsx\nexport function StatusCard() {{\n  return <div>Super Forge Ready</div>;\n}}\n```",
+            user.trim()
+        )
+    } else {
+        format!(
+            "[{}] Processed request: \"{}\". All workspace checks are green.",
+            req.model,
+            user.trim()
+        )
+    };
+
+    Json(serde_json::json!({
+        "id": "chatcmpl-sf-mock-001",
+        "object": "chat.completion",
+        "model": req.model,
+        "choices": [{
+            "index": 0,
+            "message": { "role": "assistant", "content": content },
+            "finish_reason": "stop"
+        }],
+        "usage": {
+            "prompt_tokens": 24,
+            "completion_tokens": 18,
+            "total_tokens": 42
+        }
+    }))
+}
+
+async fn mock_download(
+    Path(file): Path<String>,
+    State(state): State<MockServerState>,
+    headers: HeaderMap,
+) -> Response {
+    let Some(payload) = state.files.get(&file) else {
+        return Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Body::from("mock model file not found"))
+            .unwrap();
+    };
+
+    let sha256: String = {
+        let mut h = Sha256::new();
+        h.update(payload);
+        h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+    };
+
+    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
+        if let Some(start_str) = range_val
+            .strip_prefix("bytes=")
+            .and_then(|r| r.strip_suffix('-'))
+        {
+            if let Ok(start) = start_str.parse::<usize>() {
+                if start >= payload.len() {
+                    return Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header("X-Sha256", sha256)
+                        .body(Body::empty())
+                        .unwrap();
+                }
+                let slice = payload.slice(start..);
+                return Response::builder()
+                    .status(StatusCode::PARTIAL_CONTENT)
+                    .header(header::CONTENT_LENGTH, slice.len())
+                    .header("X-Sha256", sha256)
+                    .body(Body::from(slice))
+                    .unwrap();
+            }
+        }
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_LENGTH, payload.len())
+        .header("X-Sha256", sha256)
+        .body(Body::from(payload.clone()))
+        .unwrap()
+}
+
+async fn api_hardware() -> Json<serde_json::Value> {
+    let hw = detect_hardware();
+    Json(serde_json::json!({
+        "profile": hw,
+        "summary": hw.summary(),
+    }))
+}
+
+async fn api_catalog() -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "entries": curated_catalog()
+    }))
+}
+
+#[derive(Deserialize)]
+struct RecommendQuery {
+    slot: Option<String>,
+    priority: Option<String>,
+}
+
+async fn api_recommend(Query(q): Query<RecommendQuery>) -> Json<serde_json::Value> {
+    let hw = detect_hardware();
+    let slot = match q.slot.as_deref() {
+        Some("decision") => CatalogSlot::Decision,
+        Some("stt") => CatalogSlot::Stt,
+        Some("tts") => CatalogSlot::Tts,
+        Some("multimodal") => CatalogSlot::Multimodal,
+        _ => CatalogSlot::Chat,
+    };
+    let priority = match q.priority.as_deref() {
+        Some("speed") => PreferencePriority::Speed,
+        Some("quality") => PreferencePriority::Quality,
+        Some("low_memory") => PreferencePriority::LowMemory,
+        _ => PreferencePriority::Balanced,
+    };
+    let recs = recommend_for_slot(
+        &hw,
+        &curated_catalog(),
+        slot,
+        &UserPreferences {
+            priority,
+            max_disk_mb: None,
+        },
+    );
+    Json(serde_json::json!({
+        "hardware": hw,
+        "summary": hw.summary(),
+        "recommendations": recs
+    }))
+}
+
+#[derive(Deserialize)]
+struct CleanupReq {
+    raw: String,
+    #[serde(default)]
+    custom_dictionary: HashMap<String, String>,
+}
+
+#[derive(Serialize)]
+struct CleanupResp {
+    cleaned: String,
+}
+
+async fn api_dictation_cleanup(Json(req): Json<CleanupReq>) -> Json<CleanupResp> {
+    let cleaned = pass_a_deterministic(&req.raw, &req.custom_dictionary);
+    Json(CleanupResp { cleaned })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sf_decision::{DecisionEngine, OpenAiCompatProvider};
+    use sf_models::ResumableDownloader;
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn end_to_end_decision_routing_and_resumable_download_against_mock_server() {
+        let app = build_router(MockServerState::default());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        let base_url = format!("http://{}", addr);
+
+        let provider = OpenAiCompatProvider::new(&base_url, None);
+        let engine = DecisionEngine::new(provider, "qwen2.5-1.5b-decision-q4");
+        let route = engine
+            .route_task(
+                "Refactor the Rust workspace",
+                &[
+                    "qwen2.5-coder-7b-q4".into(),
+                    "qwen2.5-1.5b-decision-q4".into(),
+                ],
+            )
+            .await
+            .unwrap();
+        assert_eq!(route.target_model, "qwen2.5-coder-7b-q4");
+
+        let dl_url = format!("{}/mock-downloads/parakeet-tdt-0.6b.onnx", base_url);
+        let expected_bytes = b"SF-MOCK-ONNX-PARAKEET-TDT-0.6B-STT-WEIGHTS-444555666";
+        let expected_sha: String = {
+            let mut h = Sha256::new();
+            h.update(expected_bytes);
+            h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
+        };
+
+        let tmp = std::env::temp_dir().join(format!("sf-mock-dl-{}", std::process::id()));
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+        tokio::fs::create_dir_all(&tmp).await.unwrap();
+        let dest = tmp.join("parakeet.onnx");
+        let part = tmp.join("parakeet.onnx.part");
+        tokio::fs::write(&part, &expected_bytes[..10]).await.unwrap();
+
+        let downloader = ResumableDownloader::new();
+        let res = downloader
+            .download(&dl_url, &dest, Some(&expected_sha), |_| {})
+            .await
+            .unwrap();
+        assert!(res.resumed);
+        assert_eq!(res.sha256, expected_sha);
+
+        let _ = tokio::fs::remove_dir_all(&tmp).await;
+    }
+}

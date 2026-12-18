@@ -1,0 +1,17 @@
+[package]
+name = "super-forge-desktop"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sf-core = { path = "../../../crates/sf-core" }
+sf-decision = { path = "../../../crates/sf-decision" }
+sf-dictation = { path = "../../../crates/sf-dictation" }
+sf-models = { path = "../../../crates/sf-models" }
+tauri = { version = "2", features = [] }

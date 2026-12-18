@@ -1,0 +1,9 @@
+pub mod catalog;
+pub mod downloader;
+pub mod hardware;
+pub mod recommender;
+
+pub use catalog::{curated_catalog, CatalogEntry, CatalogSlot};
+pub use downloader::{DownloadError, DownloadProgress, DownloadResult, ResumableDownloader};
+pub use hardware::{detect_hardware, GpuInfo, GpuVendor, HardwareProfile};
+pub use recommender::{recommend_for_slot, PreferencePriority, Recommendation, UserPreferences};
