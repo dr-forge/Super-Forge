@@ -9,7 +9,7 @@ use sf_core::{
     parse_plan_markdown as core_parse_plan_markdown,
     plan_checkpoint_rewind as core_plan_checkpoint_rewind, ArtifactDiff, CapabilityGate, ExecutionPlan, HunkDecision,
     FeatureKind, GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting,
-    plan_subagent_tasks, RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy,
+    plan_subagent_tasks, session_from_nodes, BranchAction, BranchView, MessageNode, RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy,
     ScheduledRoutine, SkillDefinition, SkillExpansion, SkillRegistry, SubAgentRole, SubAgentTask,
 };
 use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
@@ -137,6 +137,26 @@ fn expand_skill_command(input: String) -> Option<SkillExpansion> {
     SkillRegistry::default_seeded().expand_input(&input)
 }
 
+/// Resolves conversation branch inspection, forking, and sibling switching via `sf_core::session`.
+#[tauri::command]
+fn resolve_conversation_branch(
+    nodes: Vec<MessageNode>,
+    active_head: Option<String>,
+    action: Option<BranchAction>,
+    node_id: Option<String>,
+) -> Result<BranchView, String> {
+    let parse = |raw: Option<String>| -> Result<Option<uuid::Uuid>, String> {
+        raw.map(|v| v.parse::<uuid::Uuid>().map_err(|e| e.to_string()))
+            .transpose()
+    };
+    let mut session =
+        session_from_nodes(nodes, parse(active_head)?).map_err(|e| e.to_string())?;
+    session
+        .apply_branch_action(action.unwrap_or_default(), parse(node_id)?)
+        .map_err(|e| e.to_string())?;
+    Ok(session.branch_view())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -155,7 +175,8 @@ fn main() {
             apply_artifact_diff_hunks,
             plan_subagent_batch,
             list_default_skills,
-            expand_skill_command
+            expand_skill_command,
+            resolve_conversation_branch
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

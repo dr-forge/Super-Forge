@@ -127,6 +127,9 @@ export interface ExecutionPlan {
 
 export interface ChatMessageItem {
   id: string;
+  /** Parent message node in the conversation tree (null for roots). */
+  parentId?: string | null;
+  createdAtMs?: number;
   role: "user" | "assistant";
   content: string;
   modelUsed?: string;
@@ -176,7 +179,12 @@ export interface ChatSessionItem {
   projectId?: string;
   mode?: WorkspaceMode;
   updatedAt: string;
+  /** All message nodes across every branch of this conversation tree. */
   messages: ChatMessageItem[];
+  /** Latest node of the currently active branch. */
+  activeHeadId?: string | null;
+  /** Temporary (No-Memory) chat: workspace rules & memory are not sent to the model. */
+  temporary?: boolean;
   checkpoints: ChatCheckpoint[];
 }
 

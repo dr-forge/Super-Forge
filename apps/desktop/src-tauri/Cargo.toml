@@ -15,5 +15,6 @@ sf-decision = { path = "../../../crates/sf-decision" }
 sf-dictation = { path = "../../../crates/sf-dictation" }
 sf-models = { path = "../../../crates/sf-models" }
 tauri = { version = "2", features = ["custom-protocol"] }
+uuid = { version = "1.12", features = ["serde"] }
 
 [workspace]

@@ -24,7 +24,7 @@ use sf_core::{
     build_subagent_batch_report, plan_subagent_tasks, RoutineRegistry, RoutineRun,
     RoutineRunStatus, RoutineSafetyPolicy, SubAgentBatchReport, SubAgentRole, SubAgentRunResult,
     SkillExpansion, SkillRegistry, SkillScope, SubAgentStatus, SubAgentTask,
-    WorkspaceRules,
+    WorkspaceRules, BranchAction, BranchView, MessageNode, session_from_nodes,
 };
 use sf_decision::resolve_plan_mode_effort;
 use sf_dictation::pass_a_deterministic;
@@ -85,6 +85,7 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/routines/{id}/run", post(api_run_routine))
         .route("/api/decision/route", post(api_decision_route))
         .route("/api/sessions/rewind-preview", post(api_rewind_preview))
+        .route("/api/sessions/branches/resolve", post(api_branch_resolve))
         .route("/api/plan/parse", post(api_plan_parse))
         .route("/api/diff/compute", post(api_diff_compute))
         .route("/api/diff/apply", post(api_diff_apply))
@@ -1040,6 +1041,33 @@ async fn api_subagents_run(Json(req): Json<SubAgentsRunReq>) -> Json<SubAgentBat
     Json(build_subagent_batch_report(&req.goal, &project, results))
 }
 
+#[derive(Deserialize)]
+struct BranchResolveReq {
+    #[serde(default)]
+    action: BranchAction,
+    #[serde(default)]
+    node_id: Option<Uuid>,
+    nodes: Vec<MessageNode>,
+    #[serde(default)]
+    active_head: Option<Uuid>,
+}
+
+/// Resolves fork / switch / inspect actions on a client-owned message tree using
+/// `sf_core::session`, returning the strict ancestor-only active context path.
+async fn api_branch_resolve(
+    Json(req): Json<BranchResolveReq>,
+) -> Result<Json<BranchView>, (StatusCode, Json<serde_json::Value>)> {
+    let bad = |msg: String| (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg })));
+    let mut session = session_from_nodes(req.nodes, req.active_head).map_err(|e| bad(e.to_string()))?;
+    if req.action != BranchAction::Inspect && req.node_id.is_none() {
+        return Err(bad("node_id is required for fork and switch actions".into()));
+    }
+    session
+        .apply_branch_action(req.action, req.node_id)
+        .map_err(|e| bad(e.to_string()))?;
+    Ok(Json(session.branch_view()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1696,5 +1724,66 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after_del["matched"], false);
+    }
+
+    #[tokio::test]
+    async fn branch_resolve_endpoint_forks_switches_and_excludes_inactive_branches() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+        let ids: Vec<String> = (1..=5).map(|i| format!("00000000-0000-4000-8000-00000000000{i}")).collect();
+        let node = |i: usize, parent: Option<usize>, role: &str, content: &str, ts: u64| {
+            serde_json::json!({
+                "id": ids[i],
+                "parent_id": parent.map(|p| ids[p].clone()),
+                "role": role,
+                "content": content,
+                "model_used": null,
+                "created_at_ms": ts
+            })
+        };
+        // 0 u1 -> 1 a1 -> 2 u2 -> 3 a2 ; fork at a1 then 4 u2b
+        let base_nodes = vec![
+            node(0, None, "user", "root question", 1),
+            node(1, Some(0), "assistant", "root answer", 2),
+            node(2, Some(1), "user", "original follow up", 3),
+            node(3, Some(2), "assistant", "original follow up answer", 4),
+        ];
+
+        let forked: serde_json::Value = client
+            .post(format!("{base_url}/api/sessions/branches/resolve"))
+            .json(&serde_json::json!({ "action": "fork", "node_id": ids[1], "nodes": base_nodes, "active_head": ids[3] }))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(forked["active_head"], ids[1]);
+        assert_eq!(forked["active_path"], serde_json::json!([ids[0], ids[1]]));
+        assert_eq!(forked["forks"][0]["siblings"][0]["node_id"], ids[2]);
+
+        let mut with_branch = base_nodes.clone();
+        with_branch.push(node(4, Some(1), "user", "alternative follow up", 5));
+        let inspected: serde_json::Value = client
+            .post(format!("{base_url}/api/sessions/branches/resolve"))
+            .json(&serde_json::json!({ "nodes": with_branch, "active_head": ids[4] }))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(inspected["branch_count"], 2);
+        let ctx: Vec<String> = inspected["context"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ctx, vec!["root question", "root answer", "alternative follow up"]);
+        let siblings = inspected["forks"][0]["siblings"].as_array().unwrap();
+        assert_eq!(siblings.len(), 2);
+        assert_eq!(siblings[1]["index"], 2);
+        assert_eq!(siblings[1]["count"], 2);
+        assert_eq!(siblings[1]["is_active"], true);
+
+        let switched: serde_json::Value = client
+            .post(format!("{base_url}/api/sessions/branches/resolve"))
+            .json(&serde_json::json!({ "action": "switch", "node_id": ids[2], "nodes": with_branch, "active_head": ids[4] }))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(switched["active_head"], ids[3]);
+        let ctx: Vec<String> = switched["context"].as_array().unwrap().iter().map(|m| m["content"].as_str().unwrap().to_string()).collect();
+        assert_eq!(ctx, vec!["root question", "root answer", "original follow up", "original follow up answer"]);
+
+        let bad = client
+            .post(format!("{base_url}/api/sessions/branches/resolve"))
+            .json(&serde_json::json!({ "action": "fork", "nodes": base_nodes, "active_head": ids[3] }))
+            .send().await.unwrap();
+        assert_eq!(bad.status(), 400);
     }
 }
