@@ -16,6 +16,7 @@ pub mod subagents;
 pub mod memory;
 pub mod transcript;
 pub mod usage;
+pub mod workspace_context;
 
 pub use compare::{
     build_comparison_report, estimate_token_count, run_simulated_comparison,
@@ -103,4 +104,10 @@ pub use hooks::{
     HookEvent, HookExport, HookFailMode, HookMatchKind, HookMatchTrace, HookRegistry,
     UpdateHookInput, MAX_HOOKS, MAX_HOOK_MESSAGE_CHARS, MAX_HOOK_NAME_CHARS,
     MAX_HOOK_PATTERN_CHARS,
+};
+pub use workspace_context::{
+    estimate_context_tokens, normalize_mention_path, ContextAttachMode, ResolveContextRequest,
+    ResolvedContextBlock, ResolvedContextItem, ResolvedContextStatus, WorkspaceEntryKind,
+    WorkspaceFileEntry, WorkspaceFileSummary, WorkspaceIndex, DEFAULT_WORKSPACE_CONTEXT_BUDGET,
+    MAX_WORKSPACE_CONTEXT_BUDGET, MAX_WORKSPACE_SEARCH_RESULTS,
 };

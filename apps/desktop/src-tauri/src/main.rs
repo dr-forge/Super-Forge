@@ -8,6 +8,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sf_core::{
     default_mcp_plugins, McpPlugin, AddRagDocumentInput, RagContextBlock, RagContextRequest,
     RagDocument, RagExport, RagQueryRequest, RagQueryResult, RagStore,
+    ResolveContextRequest, ResolvedContextBlock, WorkspaceFileSummary, WorkspaceIndex,
     build_handoff_pack as core_build_handoff_pack, HandoffPackRequest, HandoffPackResult,
     CreateHookInput, HookAuditFinding, HookDefinition, HookEvaluationRequest, HookEvaluationResult,
     HookExport, HookRegistry, UpdateHookInput,
@@ -633,6 +634,23 @@ fn export_rag_documents(
         guard.export_json()
     }
 }
+#[tauri::command]
+fn search_workspace_files(
+    state: tauri::State<'_, WorkspaceIndex>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Vec<WorkspaceFileSummary> {
+    state.search(query.as_deref().unwrap_or(""), limit.unwrap_or(0))
+}
+
+#[tauri::command]
+fn resolve_workspace_context(
+    state: tauri::State<'_, WorkspaceIndex>,
+    request: ResolveContextRequest,
+) -> ResolvedContextBlock {
+    state.resolve(&request)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(PromptQueue::new()))
@@ -640,6 +658,7 @@ fn main() {
         .manage(Mutex::new(HookRegistry::with_defaults()))
         .manage(Mutex::new(default_mcp_plugins()))
         .manage(Mutex::new(RagStore::with_defaults()))
+        .manage(WorkspaceIndex::with_defaults())
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
             get_model_catalog,
@@ -698,7 +717,9 @@ fn main() {
             toggle_rag_document,
             query_rag_documents,
             build_rag_context,
-            export_rag_documents
+            export_rag_documents,
+            search_workspace_files,
+            resolve_workspace_context
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

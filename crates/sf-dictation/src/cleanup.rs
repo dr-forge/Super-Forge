@@ -51,12 +51,17 @@ pub fn pass_a_with_style(
 
 /// Pass A: Fast deterministic cleanup (spoken commands, self-corrections, filler stripping, repeat collapse, custom dictionary).
 pub fn pass_a_deterministic(raw: &str, custom_dictionary: &HashMap<String, String>) -> String {
-    let mut text = replace_phrase_ci(raw, "new paragraph", "\n\n");
-    text = replace_phrase_ci(&text, "new line", "\n");
-    text = replace_phrase_ci(&text, "question mark", "?");
-    text = replace_phrase_ci(&text, "exclamation point", "!");
-    text = replace_phrase_ci(&text, "period", ".");
-    text = replace_phrase_ci(&text, "comma", ",");
+    let mut text = replace_spoken_command(raw, "new paragraph", "\n\n", SpokenCommand::LineBreak);
+    text = replace_spoken_command(&text, "new line", "\n", SpokenCommand::LineBreak);
+    text = replace_spoken_command(&text, "question mark", "?", SpokenCommand::PunctuationMark);
+    text = replace_spoken_command(
+        &text,
+        "exclamation point",
+        "!",
+        SpokenCommand::PunctuationMark,
+    );
+    text = replace_spoken_command(&text, "period", ".", SpokenCommand::Period);
+    text = replace_spoken_command(&text, "comma", ",", SpokenCommand::Comma);
     text = tighten_punctuation_spacing(&text);
     text = apply_self_corrections(&text);
 
@@ -277,14 +282,16 @@ fn clean_line(line: &str, custom_dictionary: &HashMap<String, String>) -> String
         .map(|(k, v)| (k.to_lowercase(), v))
         .collect();
 
-    for (idx, token) in raw_tokens.iter().enumerate() {
+    for token in raw_tokens.iter() {
         let (leading_punct, core, trailing_punct) = split_token_affixes(token);
         let lower = core.to_lowercase();
 
         if matches!(lower.as_str(), "um" | "uh" | "er" | "ah" | "umm" | "uhh") {
             continue;
         }
-        if lower == "like" && (idx == 0 || token.ends_with(',') || token.starts_with(',')) {
+        // "like" is a filler only when set off by a comma ("like, ...", "well, like, ...").
+        // A bare sentence-initial "like" is usually meaningful ("Like the previous version, ...").
+        if lower == "like" && (token.ends_with(',') || token.starts_with(',')) {
             continue;
         }
 
@@ -326,7 +333,85 @@ fn clean_line(line: &str, custom_dictionary: &HashMap<String, String>) -> String
     joined.trim().to_string()
 }
 
-fn replace_phrase_ci(input: &str, phrase: &str, replacement: &str) -> String {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SpokenCommand {
+    Period,
+    Comma,
+    PunctuationMark,
+    LineBreak,
+}
+
+const DETERMINERS_AND_POSSESSIVES: &[&str] = &[
+    "a", "an", "the", "this", "that", "these", "those", "my", "your", "his", "her", "its", "our",
+    "their", "any", "each", "every", "some", "another", "one", "no",
+];
+
+/// Words that commonly precede "period" when it is used as a noun ("grace period").
+const PERIOD_NOUN_MODIFIERS: &[&str] = &[
+    "grace", "trial", "waiting", "time", "cooling", "probation", "probationary", "accounting",
+    "fiscal", "billing", "reporting", "recovery", "incubation", "latency", "notice", "rest",
+    "transition", "adjustment", "observation", "warranty", "subscription", "pay", "sample",
+    "hold", "quiet", "quarter", "rental", "lease", "contract", "vesting", "blackout", "peak",
+    "holiday", "vacation", "summer", "winter", "fixed", "limited", "extended", "short", "long",
+    "same", "entire", "whole", "given", "certain", "brief", "interim", "gestation", "refractory",
+    "orbital", "rotation", "review", "evaluation", "introductory", "historical", "menstrual",
+    "latent", "drying", "settling", "retention",
+];
+
+/// Words that commonly follow a noun "period".
+const PERIOD_NOUN_FOLLOWERS: &[&str] = &["of", "piece", "drama", "costume", "film", "movie"];
+
+fn neighbor_word_before(input: &str, start: usize) -> String {
+    input[..start]
+        .trim_end()
+        .rsplit(char::is_whitespace)
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+}
+
+fn neighbor_word_after(input: &str, end: usize) -> String {
+    input[end..]
+        .trim_start()
+        .split(char::is_whitespace)
+        .next()
+        .unwrap_or("")
+        .trim_matches(|c: char| !c.is_alphanumeric())
+        .to_lowercase()
+}
+
+/// True when a spoken punctuation/layout phrase is being used as an ordinary word or noun phrase
+/// ("the grace period", "a comma separated list", "start a new line of products") rather than as
+/// a dictation command.
+fn spoken_phrase_is_lexical(input: &str, start: usize, end: usize, kind: SpokenCommand) -> bool {
+    let prev = neighbor_word_before(input, start);
+    let next = neighbor_word_after(input, end);
+    let prev_is_determiner = DETERMINERS_AND_POSSESSIVES.contains(&prev.as_str());
+
+    match kind {
+        SpokenCommand::Period => {
+            prev_is_determiner
+                || PERIOD_NOUN_MODIFIERS.contains(&prev.as_str())
+                || PERIOD_NOUN_FOLLOWERS.contains(&next.as_str())
+        }
+        SpokenCommand::Comma => {
+            prev_is_determiner
+                || matches!(prev.as_str(), "oxford" | "serial")
+                || matches!(next.as_str(), "separated" | "delimited" | "splice" | "splices")
+        }
+        SpokenCommand::PunctuationMark => prev_is_determiner,
+        SpokenCommand::LineBreak => prev_is_determiner || next == "of",
+    }
+}
+
+/// Case-insensitive whole-phrase replacement that leaves lexical (non-command) uses untouched.
+fn replace_spoken_command(
+    input: &str,
+    phrase: &str,
+    replacement: &str,
+    kind: SpokenCommand,
+) -> String {
     let needle = phrase.as_bytes();
     if needle.is_empty() || input.len() < needle.len() {
         return input.to_string();
@@ -344,7 +429,10 @@ fn replace_phrase_ci(input: &str, phrase: &str, replacement: &str) -> String {
             let left_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
             let right_ok =
                 i + needle.len() == bytes.len() || !bytes[i + needle.len()].is_ascii_alphanumeric();
-            if left_ok && right_ok {
+            if left_ok
+                && right_ok
+                && !spoken_phrase_is_lexical(input, i, i + needle.len(), kind)
+            {
                 result.push_str(&input[cursor..i]);
                 result.push_str(replacement);
                 i += needle.len();
@@ -630,5 +718,87 @@ mod tests {
             pass_a_deterministic(unicode_fix, &dict),
             "Meet at café 4 🚀"
         );
+    }
+
+    #[test]
+    fn pass_a_keeps_lexical_period_comma_and_layout_phrases_but_applies_commands() {
+        let dict = HashMap::new();
+        // Noun uses must survive.
+        assert_eq!(
+            pass_a_deterministic("the grace period ends Friday", &dict),
+            "the grace period ends Friday"
+        );
+        assert_eq!(
+            pass_a_deterministic("the trial period is over period", &dict),
+            "the trial period is over."
+        );
+        assert_eq!(
+            pass_a_deterministic("that's a period drama", &dict),
+            "that's a period drama"
+        );
+        assert_eq!(
+            pass_a_deterministic("during the period of review", &dict),
+            "during the period of review"
+        );
+        assert_eq!(
+            pass_a_deterministic("add a comma separated list", &dict),
+            "add a comma separated list"
+        );
+        assert_eq!(
+            pass_a_deterministic("what is a question mark used for", &dict),
+            "what is a question mark used for"
+        );
+        assert_eq!(
+            pass_a_deterministic("use an exclamation point sparingly", &dict),
+            "use an exclamation point sparingly"
+        );
+        assert_eq!(
+            pass_a_deterministic("start a new line of products", &dict),
+            "start a new line of products"
+        );
+        assert_eq!(
+            pass_a_deterministic("the new paragraph is indented", &dict),
+            "the new paragraph is indented"
+        );
+
+        // Genuine dictation commands still convert.
+        assert_eq!(pass_a_deterministic("meet at 3 period", &dict), "meet at 3.");
+        assert_eq!(
+            pass_a_deterministic(
+                "send the report to the team period the deadline is Friday period",
+                &dict
+            ),
+            "send the report to the team. the deadline is Friday."
+        );
+        assert_eq!(
+            pass_a_deterministic("it's 3 pm period new line thanks", &dict),
+            "it's 3 pm.\nthanks"
+        );
+        assert_eq!(
+            pass_a_deterministic("hello comma world comma period", &dict),
+            "hello, world,."
+        );
+        assert_eq!(
+            pass_a_deterministic("thanks exclamation point", &dict),
+            "thanks!"
+        );
+
+        // Verbatim never converts anything.
+        assert_eq!(
+            pass_a_with_style("the grace period ends Friday", &dict, CleanupStyle::Verbatim),
+            "the grace period ends Friday"
+        );
+    }
+
+    #[test]
+    fn pass_a_keeps_meaningful_sentence_initial_like_but_strips_comma_filler_like() {
+        let dict = HashMap::new();
+        assert_eq!(
+            pass_a_deterministic("like the previous version, keep it", &dict),
+            "like the previous version, keep it"
+        );
+        assert_eq!(pass_a_deterministic("like I said, it works", &dict), "like I said, it works");
+        assert_eq!(pass_a_deterministic("well, like, it works", &dict), "well, it works");
+        assert_eq!(pass_a_deterministic("like, open the repo", &dict), "open the repo");
     }
 }
