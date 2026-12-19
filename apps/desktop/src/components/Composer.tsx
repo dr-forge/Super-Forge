@@ -1,4 +1,4 @@
-import { KeyboardEvent, useState } from "react";
+import { KeyboardEvent, useEffect, useState } from "react";
 import {
   DictationState,
   ModelRef,
@@ -25,6 +25,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/scheduled", description: "Open local Scheduled Routines" },
   { command: "/skills", description: "Open Custom Skills & Slash Commands library" },
   { command: "/compare", description: "Compare 2–4 models side-by-side on the same prompt" },
+  { command: "/run", description: "Open Sandboxed Command Runner & Safety Gate (/run <cmd>)" },
   { command: "/settings", description: "Open Settings" },
 ];
 
@@ -95,8 +96,10 @@ export function Composer({
   skills = [],
 }: ComposerProps) {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashActiveIdx, setSlashActiveIdx] = useState(0);
 
-  const slashOpen = value.startsWith("/") && !value.includes(" ");
+  const slashCandidate = value.startsWith("/") && !value.includes(" ");
   const allSlashItems: SlashCommandItem[] = [
     ...SLASH_COMMANDS,
     ...skills.map((s) => ({
@@ -105,11 +108,49 @@ export function Composer({
       badge: s.scope,
     })),
   ];
-  const filteredCommands = slashOpen
+  const filteredCommands = slashCandidate
     ? allSlashItems.filter((c) => c.command.startsWith(value.toLowerCase()))
     : [];
+  const slashOpen = slashCandidate && !slashDismissed && filteredCommands.length > 0;
+
+  useEffect(() => {
+    setSlashDismissed(false);
+    setSlashActiveIdx(0);
+  }, [value]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (slashOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setSlashActiveIdx((idx) => (idx + 1) % filteredCommands.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setSlashActiveIdx((idx) => (idx - 1 + filteredCommands.length) % filteredCommands.length);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setSlashDismissed(true);
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const chosen = filteredCommands[slashActiveIdx] ?? filteredCommands[0];
+        if (chosen) onChange(chosen.command + " ");
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey) {
+        const exactMatch = filteredCommands.some((c) => c.command === value.trim().toLowerCase());
+        if (!exactMatch) {
+          e.preventDefault();
+          const chosen = filteredCommands[slashActiveIdx] ?? filteredCommands[0];
+          if (chosen) onChange(chosen.command + " ");
+          return;
+        }
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       if (!disabled && value.trim()) {
@@ -119,14 +160,17 @@ export function Composer({
   };
 
   return (
-    <div className={`composer-wrap ${centered ? "centered" : ""}`}>
-      {slashOpen && filteredCommands.length > 0 && (
-        <div className="slash-popover" data-testid="slash-popover">
-          {filteredCommands.map((item) => (
+    <div className={"composer-wrap " + (centered ? "centered" : "")}>
+      {slashOpen && (
+        <div className="slash-popover" role="listbox" aria-label="Slash commands" data-testid="slash-popover">
+          {filteredCommands.map((item, idx) => (
             <button
               key={item.command}
               type="button"
-              className="slash-item"
+              role="option"
+              aria-selected={idx === slashActiveIdx}
+              className={"slash-item " + (idx === slashActiveIdx ? "active" : "")}
+              onMouseEnter={() => setSlashActiveIdx(idx)}
               onClick={() => onChange(item.command + " ")}
             >
               <span className="slash-cmd">{item.command}</span>

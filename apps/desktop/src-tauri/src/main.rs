@@ -15,7 +15,11 @@ use sf_core::{
     compact_context, compute_context_budget as core_compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
     ContextBudgetRequest,
 };
-use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
+use sf_decision::{
+    assess_command_safety, resolve_reasoning_effort as decide_reasoning_effort,
+    run_sandboxed_command_simulated, CommandAuditEntry, CommandExecutionPolicy,
+    CommandSafetyAssessment,
+};
 use sf_dictation::pass_a_deterministic;
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogEntry, CatalogSlot,
@@ -188,6 +192,55 @@ fn compact_conversation_context(request: CompactionRequest) -> Result<Compaction
     compact_context(&request).map_err(|e| e.to_string())
 }
 
+/// Decision-Model command safety review returning structured risk level, categories, and policy action.
+#[tauri::command]
+fn review_command(
+    command: String,
+    working_dir: Option<String>,
+    policy_mode: Option<CommandExecutionPolicy>,
+) -> Result<CommandSafetyAssessment, String> {
+    if command.trim().is_empty() {
+        return Err("command cannot be empty".into());
+    }
+    let cwd = working_dir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/workspace/super-forge".into());
+    Ok(assess_command_safety(
+        &command,
+        &cwd,
+        policy_mode.unwrap_or_default(),
+    ))
+}
+
+/// Strictly sandboxed command runner enforcing Confirm-All / Auto-Review and hard blocks.
+#[tauri::command]
+fn run_sandboxed_command(
+    command: String,
+    working_dir: Option<String>,
+    policy_mode: Option<CommandExecutionPolicy>,
+    user_approved: Option<bool>,
+    denied_by_user: Option<bool>,
+) -> Result<CommandAuditEntry, String> {
+    if command.trim().is_empty() {
+        return Err("command cannot be empty".into());
+    }
+    let cwd = working_dir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "/workspace/super-forge".into());
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    Ok(run_sandboxed_command_simulated(
+        &command,
+        &cwd,
+        policy_mode.unwrap_or_default(),
+        user_approved.unwrap_or(false),
+        denied_by_user.unwrap_or(false),
+        now_ms,
+    ))
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -210,7 +263,9 @@ fn main() {
             resolve_conversation_branch,
             compare_models,
             compute_context_budget,
-            compact_conversation_context
+            compact_conversation_context,
+            review_command,
+            run_sandboxed_command
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

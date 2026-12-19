@@ -426,3 +426,51 @@ export interface CompactionSnapshot {
   activeHeadId: string | null;
   checkpoints: ChatCheckpoint[];
 }
+
+export type CommandRiskLevel = "safe" | "needs_confirmation" | "blocked";
+
+export type CommandRiskCategory =
+  | "destructive_filesystem"
+  | "network_exfiltration"
+  | "privilege_escalation"
+  | "pipe_to_shell"
+  | "secret_access"
+  | "workspace_mutation";
+
+export type CommandExecutionPolicy = "confirm_all" | "auto_review";
+
+export type CommandPolicyAction = "auto_run" | "require_confirmation" | "blocked";
+
+export interface CommandSafetyAssessment {
+  command: string;
+  working_dir: string;
+  verdict: "allow" | "ask_user" | "deny";
+  risk_level: CommandRiskLevel;
+  risk_categories: CommandRiskCategory[];
+  explanation: string;
+  reviewed_by: string;
+  policy_mode: CommandExecutionPolicy;
+  policy_action: CommandPolicyAction;
+}
+
+export type CommandAuditStatus =
+  | "executed"
+  | "awaiting_confirmation"
+  | "denied_by_user"
+  | "blocked_by_policy";
+
+export interface CommandAuditEntry {
+  id: string;
+  timestamp_ms: number;
+  command: string;
+  working_dir: string;
+  risk_level: CommandRiskLevel;
+  risk_categories: CommandRiskCategory[];
+  policy_mode: CommandExecutionPolicy;
+  status: CommandAuditStatus;
+  explanation: string;
+  reviewed_by: string;
+  exit_code: number | null;
+  output_preview: string;
+  duration_ms: number;
+}
