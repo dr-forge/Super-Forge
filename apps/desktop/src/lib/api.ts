@@ -43,6 +43,14 @@ import {
   CompactionResult,
   ContextBudget,
   ContextTurn,
+  DictationStyle,
+  MemoryKind,
+  MemoryScope,
+  MemoryEntry,
+  CreateMemoryPayload,
+  UpdateMemoryPayload,
+  MemoryContextBlock,
+  MemoryExport,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -355,13 +363,27 @@ export async function streamChatCompletion(
   };
 }
 
-export async function cleanupDictationPassA(raw: string): Promise<string> {
+export async function cleanupDictationPassA(
+  raw: string,
+  style: DictationStyle = "Polished"
+): Promise<string> {
+  const snakeStyle = style.toLowerCase();
+  const custom_dictionary = { superforge: "Super Forge" };
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<string>("clean_dictation_with_style", {
+      raw,
+      customDictionary: custom_dictionary,
+      style: snakeStyle,
+    });
+  }
   const res = await fetch(`${MOCK_BASE}/api/dictation/cleanup`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       raw,
-      custom_dictionary: { superforge: "Super Forge" },
+      custom_dictionary,
+      style: snakeStyle,
     }),
   });
   if (!res.ok) throw new Error(`Dictation cleanup failed: ${res.status}`);
@@ -983,4 +1005,75 @@ export async function exportTranscript(input: {
   const invoke = tauriInvoke();
   if (invoke) return invoke<TranscriptExport>("export_chat_transcript", { request: input });
   return postJson<TranscriptExport>("/api/transcripts/export", input);
+}
+
+/** Agent Memory Manager (/memory) API helpers */
+export async function listMemories(filter?: {
+  q?: string;
+  scope?: MemoryScope;
+  kind?: MemoryKind;
+  project_id?: string;
+}): Promise<MemoryEntry[]> {
+  const params = new URLSearchParams();
+  if (filter?.q && filter.q.trim()) params.set("q", filter.q.trim());
+  if (filter?.scope) params.set("scope", filter.scope);
+  if (filter?.kind) params.set("kind", filter.kind);
+  if (filter?.project_id) params.set("project_id", filter.project_id);
+  const qs = params.toString();
+  const res = await fetch(`${MOCK_BASE}/api/memory${qs ? `?${qs}` : ""}`);
+  if (!res.ok) throw new Error(`Failed to load memories: ${res.status}`);
+  return (await res.json()) as MemoryEntry[];
+}
+
+export async function createMemory(input: CreateMemoryPayload): Promise<MemoryEntry> {
+  const res = await fetch(`${MOCK_BASE}/api/memory`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error((data as { error?: string }).error || `Create memory failed: ${res.status}`);
+  return data as MemoryEntry;
+}
+
+export async function updateMemory(id: string, input: UpdateMemoryPayload): Promise<MemoryEntry> {
+  const res = await fetch(`${MOCK_BASE}/api/memory/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error((data as { error?: string }).error || `Update memory failed: ${res.status}`);
+  return data as MemoryEntry;
+}
+
+export async function deleteMemory(id: string): Promise<MemoryEntry> {
+  const res = await fetch(`${MOCK_BASE}/api/memory/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error((data as { error?: string }).error || `Delete memory failed: ${res.status}`);
+  return data as MemoryEntry;
+}
+
+export async function fetchMemoryContext(
+  projectId?: string,
+  maxChars?: number
+): Promise<MemoryContextBlock> {
+  const params = new URLSearchParams();
+  if (projectId) params.set("project_id", projectId);
+  if (maxChars !== undefined) params.set("max_chars", String(maxChars));
+  const qs = params.toString();
+  const res = await fetch(`${MOCK_BASE}/api/memory/context${qs ? `?${qs}` : ""}`);
+  if (!res.ok) throw new Error(`Failed to build memory context: ${res.status}`);
+  return (await res.json()) as MemoryContextBlock;
+}
+
+export async function exportMemoriesMarkdown(projectId?: string): Promise<MemoryExport> {
+  const params = new URLSearchParams();
+  if (projectId) params.set("project_id", projectId);
+  const qs = params.toString();
+  const res = await fetch(`${MOCK_BASE}/api/memory/export${qs ? `?${qs}` : ""}`);
+  if (!res.ok) throw new Error(`Failed to export memories: ${res.status}`);
+  return (await res.json()) as MemoryExport;
 }

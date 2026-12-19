@@ -350,3 +350,22 @@
    - Source: [CoworkHow — Claude Cowork User Feedback: Benefits and Risks](https://coworkhow.com/guides/user-feedback-summary)
    - Verification: fetched this pass via `webFetch` (page loaded); the "ghosting" and "Session Recovery After Crashes" passages confirmed.
    - **Super Forge action (tweak)**: The Command Palette chat results previously always previewed the latest message, even when the query matched only an older message. When a chat matches only through its message history, the subtitle now shows a single-line snippet around the matching passage (with ellipses), so the hit is recognizable before jumping. Verified by the Playwright test "Command palette tweak: chat matched by older message shows the matching passage snippet" (fails on the pre-tweak build).
+
+## 18. Hourly Pass Research Updates — December 19, 2026 — 05:00 PST pass
+
+Verified competitive and ecosystem findings informing the 05:00 PST engineering pass:
+
+1. **Spoken Self-Correction Cleanup in Desktop Dictation (Claude Quick Write)**
+   - Source: [Technology.org — Anthropic's Claude Quick Write Brings Dictation to Almost Any Desktop App (Dec 18, 2026)](https://www.technology.org/2026/12/18/anthropic-claude-quick-write-dictation-desktop-live-translation-60-languages/)
+   - Key takeaway: Anthropic launched Claude Quick Write in beta on Dec 17, 2026 across Mac, Windows, and Linux with spoken self-correction cleanup (e.g. `"Let's meet at 3, actually, make it 4"` -> `"Let's meet at 4"`) and a secondary shortcut for wording help.
+   - Super Forge action: Added deterministic spoken self-correction cleanup (`"scratch that"`, `"never mind"`, `"actually, make it <X>"`, `"no wait, <X>"`, `"wait no, <X>"`) to `sf-dictation` Pass A (for non-Verbatim styles only), fixed Verbatim preservation and `dictationStyle` persistence across reloads, surfaced the active cleanup style badge in `DictationHud`, and added a live Pass A cleanup tester in Settings -> Dictation.
+
+2. **Inspectable, File-Backed Agent Memory (Claude Managed Agents)**
+   - Source: [Claude Changelog — Memory for Claude Managed Agents (Apr 23, 2026)](https://claude.com/changelog/managed-agents-memory-beta)
+   - Key takeaway: Filesystem-backed, inspectable, exportable Agent Memory allows agents to carry learned preferences, conventions, and decisions across sessions while keeping users in explicit control over what is inspected, enabled, exported, or removed.
+   - Super Forge action: Shipped `sf-core::memory` (`MemoryStore`, scope/kind filtering, token-budgeted context block builder, and `MEMORY.md` export with exact UTF-8 byte counts), HTTP endpoints (`/api/memory*`), Tauri v2 commands, and the `/memory` Agent Memory Manager drawer with live injected context preview (and automatic suppression in Temporary chats).
+
+3. **Local-First Research Workspaces & Reusable Outputs**
+   - Source: [Android Police — I gave Antigravity my local research folder; it outperformed Gemini (Dec 14, 2026)](https://www.androidpolice.com/antigravity-outperformed-gemini-on-research/)
+   - Key takeaway: Users strongly prefer AI workspaces that directly manage local files and notes and emit concrete, reusable artifacts across multi-step work rather than ephemeral chat-only replies.
+   - Super Forge action: Reinforced portable local-first outputs by making Agent Memory exportable as standard `MEMORY.md` with exact UTF-8 byte reporting and direct copy/download controls.

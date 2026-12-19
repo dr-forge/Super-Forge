@@ -10,6 +10,7 @@ import { CommandTerminalDrawer } from "./components/CommandTerminalDrawer";
 import { RewindDrawer } from "./components/RewindDrawer";
 import { UsageLedgerDrawer } from "./components/UsageLedgerDrawer";
 import { TranscriptDrawer, TranscriptDrawerTab } from "./components/TranscriptDrawer";
+import { MemoryDrawer } from "./components/MemoryDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -21,6 +22,7 @@ import {
 } from "./components/WorkspaceViews";
 import {
   cleanupDictationPassA,
+  fetchMemoryContext,
   createRoutine,
   deleteRoutine,
   fetchHardware,
@@ -64,6 +66,7 @@ import {
 import {
   ActiveView,
   ArtifactItem,
+  MemoryContextBlock,
   CatalogSlot,
   ChatMessageItem,
   ChatSessionItem,
@@ -256,6 +259,7 @@ interface PersistedState {
   rules?: WorkspaceRulesItem;
   planMode?: boolean;
   autoCompactThreshold?: AutoCompactThreshold;
+  dictationStyle?: DictationStyle;
 }
 
 function loadPersisted(): PersistedState {
@@ -441,7 +445,7 @@ export function App() {
 
   // Dictation & Live mode
   const [dictationState, setDictationState] = useState<DictationState>("idle");
-  const [dictationStyle, setDictationStyle] = useState<DictationStyle>("Polished");
+  const [dictationStyle, setDictationStyle] = useState<DictationStyle>(persisted.dictationStyle ?? "Polished");
   const [liveSessionActive, setLiveSessionActive] = useState(false);
   const dictationTimersRef = useRef<number[]>([]);
   // Monotonic run id: bumped on every new dictation run and on cancel, so an
@@ -465,6 +469,8 @@ export function App() {
   const [transcriptQuery, setTranscriptQuery] = useState("");
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
+  const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
+  const [memoryContextBlock, setMemoryContextBlock] = useState<MemoryContextBlock | null>(null);
 
   // Quick Search / Command Palette (Ctrl+K / Ctrl+P / Sidebar Search)
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -509,6 +515,7 @@ export function App() {
         rules,
         autoCompactThreshold,
         planMode,
+        dictationStyle,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -527,7 +534,22 @@ export function App() {
     rules,
     autoCompactThreshold,
     planMode,
+    dictationStyle,
   ]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchMemoryContext(activeProjectId)
+      .then((block) => {
+        if (!cancelled) setMemoryContextBlock(block);
+      })
+      .catch(() => {
+        // Mock server may be offline
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeProjectId]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -1054,11 +1076,13 @@ export function App() {
     const t3 = window.setTimeout(async () => {
       if (dictationRunIdRef.current !== runId) return;
       setDictationState("injecting");
-      let cleaned = "Inspect the Super Forge workspace build.";
+      const rawSample = "um inspect the the superforge workspace build period";
+      let cleaned =
+        dictationStyle === "Verbatim"
+          ? rawSample
+          : "Inspect the Super Forge workspace build.";
       try {
-        cleaned = await cleanupDictationPassA(
-          "um inspect the the superforge workspace build period"
-        );
+        cleaned = await cleanupDictationPassA(rawSample, dictationStyle);
       } catch {
         // Fallback when mock server is offline
       }
@@ -1071,7 +1095,7 @@ export function App() {
     }, 1200);
 
     dictationTimersRef.current = [t1, t2, t3];
-  }, [slots.sttModel, dictationState, cancelDictation]);
+  }, [slots.sttModel, dictationState, dictationStyle, cancelDictation]);
 
   const handleTriggerLiveMode = useCallback(() => {
     if (!slots.multimodalModel) {
@@ -1406,6 +1430,10 @@ export function App() {
         openTranscriptDrawer("export");
         return;
       }
+      if (cmd === "/memory") {
+        setMemoryDrawerOpen(true);
+        return;
+      }
     }
 
     // Polite capability gate if Auto-Delegate is selected without a Decision Model
@@ -1452,6 +1480,12 @@ export function App() {
       priorContext.push({
         role: "system",
         content: "Workspace rules & memory (" + rules.filename + "):\n" + rules.content.trim(),
+      });
+    }
+    if (!activeSession.temporary && memoryContextBlock?.markdown.trim()) {
+      priorContext.push({
+        role: "system",
+        content: memoryContextBlock.markdown.trim(),
       });
     }
     for (const m of priorPath) {
@@ -1907,6 +1941,9 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
         openTranscriptDrawer("find");
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        setMemoryDrawerOpen((v) => !v);
       } else if (e.key === "Escape" && dictationState !== "idle") {
         cancelDictation();
       }
@@ -1937,6 +1974,7 @@ export function App() {
       { id: "usage-ledger", label: "Open Usage & Cost Ledger (/usage)", section: "Chat", onRun: () => setUsageDrawerOpen(true) },
       { id: "transcript-find", label: "Find in chats (/find)", section: "Chat", onRun: () => openTranscriptDrawer("find") },
       { id: "transcript-export", label: "Export chat transcript (/export)", section: "Chat", onRun: () => openTranscriptDrawer("export") },
+      { id: "agent-memory", label: "Open Agent Memory Manager (/memory)", section: "Chat", onRun: () => setMemoryDrawerOpen(true) },
       { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
@@ -2423,6 +2461,16 @@ export function App() {
                   </button>
                   <button
                     type="button"
+                    className="token-pill memory-header-pill"
+                    onClick={() => setMemoryDrawerOpen(true)}
+                    aria-label="Open Agent Memory Manager"
+                    title="Open inspectable Agent Memory Manager (/memory · Ctrl+Shift+M)"
+                    data-testid="memory-header-pill"
+                  >
+                    Memory{memoryContextBlock ? ` (${memoryContextBlock.included_count})` : ""}
+                  </button>
+                  <button
+                    type="button"
                     className={`token-pill usage-header-pill ${usageSummary?.budget_status ?? "healthy"}`}
                     data-status={usageSummary?.budget_status ?? "healthy"}
                     onClick={() => setUsageDrawerOpen(true)}
@@ -2833,7 +2881,7 @@ export function App() {
         }}
       />
 
-      <DictationHud state={dictationState} onCancel={cancelDictation} />
+      <DictationHud state={dictationState} style={dictationStyle} onCancel={cancelDictation} />
 
       <CommandPalette
         open={paletteOpen}
@@ -2922,6 +2970,15 @@ export function App() {
         activeSessionId={activeSession?.id ?? ""}
         onJump={handleTranscriptJump}
         onClose={closeTranscriptDrawer}
+      />
+
+      <MemoryDrawer
+        open={memoryDrawerOpen}
+        activeProjectId={activeProjectId}
+        activeProjectName={projects.find((p) => p.id === activeProjectId)?.name ?? "Super Forge"}
+        isTemporaryChat={Boolean(activeSession?.temporary)}
+        onMemoriesChanged={setMemoryContextBlock}
+        onClose={() => setMemoryDrawerOpen(false)}
       />
 
       <RewindDrawer

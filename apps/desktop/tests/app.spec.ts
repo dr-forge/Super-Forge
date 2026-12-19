@@ -1632,4 +1632,118 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.getByTestId("transcript-download-btn").click();
     expect((await jsonDownload).suggestedFilename()).toMatch(/\.json$/);
   });
+
+  test("Dictation Verbatim style persists across reload, live Pass A tester works, and Verbatim preserves raw text", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Activate an STT model via the dictation capability gate
+    await page.getByTestId("mic-btn").click();
+    await expect(page.getByTestId("gating-banner")).toBeVisible();
+    await page.getByTestId("gating-open-settings-btn").click();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await page
+      .getByTestId("recommendations-list")
+      .locator("button", { hasText: /Activate/i })
+      .first()
+      .click();
+
+    // Switch to Settings -> Dictation tab
+    await page.getByTestId("settings-tab-dictation").click();
+    await expect(page.getByTestId("settings-panel-dictation")).toBeVisible();
+
+    // Test live Pass A self-correction cleanup in Polished mode
+    await page.getByTestId("dictation-test-input").fill("Let's meet at 3, actually, make it 4");
+    await page.getByTestId("dictation-test-run").click();
+    await expect(page.getByTestId("dictation-test-output")).toHaveText("Let's meet at 4");
+
+    // Select Verbatim style and verify live tester preserves raw text
+    await page.getByTestId("dictation-style-verbatim").click();
+    await expect(page.getByTestId("dictation-style-verbatim")).toHaveClass(/active/);
+    await page.getByTestId("dictation-test-run").click();
+    await expect(page.getByTestId("dictation-test-output")).toHaveText(
+      "Let's meet at 3, actually, make it 4"
+    );
+
+    // Reload page and confirm Verbatim persisted in localStorage
+    await page.reload();
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-tab-dictation").click();
+    await expect(page.getByTestId("dictation-style-verbatim")).toHaveClass(/active/);
+    await page.getByTestId("close-settings-btn").click();
+
+    // Trigger dictation HUD in Verbatim mode -> HUD badge shows Verbatim and raw fillers/repeats are preserved
+    await page.getByTestId("mic-btn").click();
+    await expect(page.getByTestId("dictation-hud")).toBeVisible();
+    await expect(page.getByTestId("dictation-hud-style")).toHaveText("Verbatim");
+    await expect(page.getByTestId("prompt-input")).toHaveValue(
+      "um inspect the the superforge workspace build period",
+      { timeout: 5000 }
+    );
+  });
+
+  test("Agent Memory Manager (/memory): add, filter, pin, toggle, delete, context preview, and MEMORY.md export", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Open via /memory slash command
+    await page.getByTestId("prompt-input").fill("/memory");
+    await page.getByTestId("send-btn").click();
+    const drawer = page.getByTestId("memory-drawer");
+    await expect(drawer).toBeVisible();
+
+    // Live context preview shows seeded memories
+    await expect(page.getByTestId("memory-context-stats")).toContainText("3 enabled");
+    await page.getByTestId("memory-context-toggle").click();
+    await expect(page.getByTestId("memory-context-markdown")).toContainText("## Agent Memory");
+
+    // Add a new global memory
+    await page.getByTestId("memory-add-title").fill("Use deterministic tests");
+    await page
+      .getByTestId("memory-add-content")
+      .fill("Always keep Playwright and Rust tests deterministic without flaky sleeps.");
+    await page.getByTestId("memory-add-kind").selectOption("convention");
+    await page.getByTestId("memory-add-scope").selectOption("global");
+    await page.getByTestId("memory-add-tags").fill("testing, quality");
+    await page.getByTestId("memory-add-submit").click();
+
+    // Verify new memory appears and updates live context preview to 4 enabled
+    const newCard = drawer.locator(".memory-card", { hasText: "Use deterministic tests" });
+    await expect(newCard).toBeVisible();
+    await expect(page.getByTestId("memory-context-stats")).toContainText("4 enabled");
+    await expect(page.getByTestId("memory-context-markdown")).toContainText("Use deterministic tests");
+
+    // Filter by Global scope and search
+    await page.getByTestId("memory-scope-global").click();
+    await expect(newCard).toBeVisible();
+    await page.getByTestId("memory-search-input").fill("deterministic");
+    await expect(drawer.locator(".memory-card")).toHaveCount(1);
+    await page.getByTestId("memory-search-input").fill("");
+    await page.getByTestId("memory-scope-all").click();
+
+    // Pin and then disable the new memory -> context preview drops back to 3 enabled
+    await newCard.getByRole("button", { name: "Pin" }).click();
+    await expect(newCard).toContainText("Pinned");
+    await newCard.getByRole("button", { name: "Disable" }).click();
+    await expect(newCard).toContainText("Disabled");
+    await expect(page.getByTestId("memory-context-stats")).toContainText("3 enabled");
+
+    // Export MEMORY.md reports exact UTF-8 byte count and downloads cleanly
+    await expect(page.getByTestId("memory-export-bytes")).toContainText("bytes UTF-8");
+    const dlPromise = page.waitForEvent("download");
+    await page.getByTestId("memory-export-download").click();
+    const dl = await dlPromise;
+    expect(dl.suggestedFilename()).toBe("MEMORY.md");
+    await expect(page.getByTestId("memory-export-notice")).toContainText("Downloaded MEMORY.md");
+
+    // Delete the new memory and verify clean removal
+    await newCard.getByRole("button", { name: "Delete" }).click();
+    await expect(newCard).toHaveCount(0);
+
+    // Close with Escape
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+  });
 });

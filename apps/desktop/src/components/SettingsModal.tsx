@@ -1,4 +1,5 @@
-import React from "react";
+import React, { useState } from "react";
+import { cleanupDictationPassA } from "../lib/api";
 import {
   CatalogSlot,
   DictationStyle,
@@ -130,6 +131,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const jsonExportBytes = utf8ByteLength(buildRulesJsonExport(rules, new Date().toISOString()));
   const rulesLineCount = rules.content.trim() ? rules.content.replace(/\n$/, "").split("\n").length : 0;
   const rulesWordCount = rules.content.trim() ? rules.content.trim().split(/\s+/).length : 0;
+
+  const [dictationTestInput, setDictationTestInput] = useState(
+    "Let's meet at 3, actually, make it 4"
+  );
+  const [dictationTestOutput, setDictationTestOutput] = useState<string>("");
+  const [dictationTestBusy, setDictationTestBusy] = useState(false);
+
+  const handleRunDictationCleanupTest = async () => {
+    setDictationTestBusy(true);
+    try {
+      const cleaned = await cleanupDictationPassA(dictationTestInput, dictationStyle);
+      setDictationTestOutput(cleaned);
+    } catch {
+      setDictationTestOutput(
+        dictationStyle === "Verbatim" ? dictationTestInput.trim() : dictationTestInput.trim()
+      );
+    } finally {
+      setDictationTestBusy(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -542,6 +563,39 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         {style}
                       </button>
                     ))}
+                  </div>
+                </div>
+
+                <div className="dictation-live-tester">
+                  <div className="field-label">Test Pass A Cleanup ({dictationStyle})</div>
+                  <div className="settings-hint">
+                    Test spoken self-corrections (e.g. &ldquo;scratch that&rdquo;, &ldquo;actually, make it 4&rdquo;) and Verbatim vs Polished cleanup live.
+                  </div>
+                  <div className="dictation-tester-row">
+                    <input
+                      type="text"
+                      className="text-input"
+                      data-testid="dictation-test-input"
+                      value={dictationTestInput}
+                      onChange={(e) => setDictationTestInput(e.target.value)}
+                      placeholder="Enter sample dictated transcript..."
+                    />
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      data-testid="dictation-test-run"
+                      disabled={dictationTestBusy}
+                      onClick={handleRunDictationCleanupTest}
+                    >
+                      {dictationTestBusy ? "Running..." : "Run Cleanup"}
+                    </button>
+                  </div>
+                  <div
+                    className="dictation-tester-output"
+                    data-testid="dictation-test-output"
+                    aria-live="polite"
+                  >
+                    {dictationTestOutput || "Click Run Cleanup to preview Pass A output."}
                   </div>
                 </div>
 
