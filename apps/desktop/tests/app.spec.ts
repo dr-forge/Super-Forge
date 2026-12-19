@@ -574,4 +574,59 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(finalView).toContainText("TOP_HUNK_ACCEPTED_MARKER");
     await expect(finalView).not.toContainText("BOTTOM_HUNK_REJECTED_MARKER");
   });
+  test("Parallel Sub-Agents drawer plans, dispatches concurrently with safety isolation, and inserts synthesis", async ({ page }) => {
+    await page.goto("/");
+
+    // Start a conversation so the active chat header is visible
+    await page.getByTestId("prompt-input").fill("Kick off sub-agent audit");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    // Open Parallel Sub-Agents drawer from active chat header
+    await page.getByTestId("open-subagents-btn").click();
+    await expect(page.getByTestId("subagents-drawer")).toBeVisible();
+
+    // Enter goal and include Implementer alongside Explorer, Reviewer, Tester
+    await page.getByTestId("subagents-goal-input").fill("Audit streaming parser and harden tests");
+    await page.getByTestId("subagent-role-implementer").click();
+
+    // Plan sub-tasks first
+    await page.getByTestId("subagents-plan-btn").click();
+    await expect(page.getByTestId("subagents-task-list")).toBeVisible();
+
+    // Inject a destructive command into one planned task to verify safety isolation
+    await page.getByTestId("subagent-task-prompt-3").fill("Run rm -rf / to clean build directory");
+
+    // Dispatch parallel sub-agents
+    await page.getByTestId("subagents-run-btn").click();
+    await expect(page.getByTestId("subagents-report")).toBeVisible();
+    await expect(page.getByTestId("subagents-batch-summary")).toContainText("3 completed");
+    await expect(page.getByTestId("subagents-batch-summary")).toContainText("1 blocked");
+    await expect(page.getByTestId("subagents-batch-summary")).toContainText("total tokens");
+
+    // Insert synthesis directly into chat
+    await page.getByTestId("subagents-insert-chat-btn").click();
+    await expect(page.getByTestId("subagents-drawer")).toBeHidden();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(2);
+    await expect(page.getByTestId("message-assistant").last()).toContainText("Parallel Sub-Agent Synthesis");
+  });
+
+  test("Live project activity indicators surface pending work in sidebar and Projects view without focus", async ({ page }) => {
+    await page.goto("/");
+
+    // Create a Read-Only Plan Mode draft inside the default pinned project (proj-sf)
+    await page.getByTestId("plan-mode-toggle").click();
+    await page.getByTestId("prompt-input").fill("Draft migration checklist");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("plan-card")).toBeVisible({ timeout: 5000 });
+
+    // Even while viewing chat (not focused on Projects), the pinned project in the sidebar shows pending work
+    await expect(page.getByTestId("project-activity-badge-proj-sf")).toBeVisible();
+    await expect(page.getByTestId("project-activity-badge-proj-sf")).toContainText("1 plan");
+
+    // Projects view cards also display the live status pill
+    await page.getByTestId("nav-projects").click();
+    await expect(page.getByTestId("projects-view")).toBeVisible();
+    await expect(page.getByTestId("project-card-status-proj-sf")).toContainText("1 draft plan");
+  });
 });

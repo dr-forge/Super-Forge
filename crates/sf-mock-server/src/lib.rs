@@ -21,7 +21,9 @@ use sf_core::{
     default_mcp_plugins, effective_max_output_tokens, evaluate_routine_prompt_safety,
     apply_hunk_decisions, compute_line_diff, parse_plan_markdown, ArtifactDiff, HunkDecision, plan_checkpoint_rewind, ExecutionPlan, ReasoningEffort,
     ReasoningEffortSetting, RestoreScope, RewindReport, RoutineArtifact, RoutineCadence,
-    RoutineRegistry, RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, WorkspaceRules,
+    build_subagent_batch_report, plan_subagent_tasks, RoutineRegistry, RoutineRun,
+    RoutineRunStatus, RoutineSafetyPolicy, SubAgentBatchReport, SubAgentRole, SubAgentRunResult,
+    SubAgentStatus, SubAgentTask, WorkspaceRules,
 };
 use sf_decision::resolve_plan_mode_effort;
 use sf_dictation::pass_a_deterministic;
@@ -83,6 +85,8 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/plan/parse", post(api_plan_parse))
         .route("/api/diff/compute", post(api_diff_compute))
         .route("/api/diff/apply", post(api_diff_apply))
+        .route("/api/subagents/plan", post(api_subagents_plan))
+        .route("/api/subagents/run", post(api_subagents_run))
         .route("/api/workspace/rules", get(api_workspace_rules))
         .layer(cors)
         .with_state(state)
@@ -797,6 +801,157 @@ async fn api_diff_apply(Json(req): Json<DiffApplyReq>) -> Json<DiffApplyResp> {
     })
 }
 
+#[derive(Deserialize)]
+struct SubAgentsPlanReq {
+    goal: String,
+    #[serde(default)]
+    project_name: Option<String>,
+    #[serde(default)]
+    roles: Vec<SubAgentRole>,
+}
+
+#[derive(Serialize)]
+struct SubAgentsPlanResp {
+    tasks: Vec<SubAgentTask>,
+}
+
+async fn api_subagents_plan(Json(req): Json<SubAgentsPlanReq>) -> Json<SubAgentsPlanResp> {
+    let project = req.project_name.as_deref().unwrap_or("super-forge");
+    let tasks = plan_subagent_tasks(&req.goal, project, &req.roles);
+    Json(SubAgentsPlanResp { tasks })
+}
+
+#[derive(Deserialize)]
+struct SubAgentsRunReq {
+    goal: String,
+    #[serde(default)]
+    project_name: Option<String>,
+    #[serde(default)]
+    roles: Vec<SubAgentRole>,
+    #[serde(default)]
+    tasks: Vec<SubAgentTask>,
+}
+
+async fn execute_single_subagent(task: SubAgentTask, project_name: String) -> SubAgentRunResult {
+    let (allowed, verdict) = evaluate_routine_prompt_safety(&task.prompt, task.safety_policy);
+    if !allowed {
+        return SubAgentRunResult {
+            task_id: task.id,
+            role: task.role,
+            title: task.title.clone(),
+            status: SubAgentStatus::Blocked,
+            model_used: "safety-gate".into(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            total_tokens: 0,
+            duration_ms: 4,
+            safety_verdict: verdict,
+            summary: format!(
+                "{} sub-agent blocked before execution by safety policy.",
+                task.role.label()
+            ),
+            output_markdown: format!(
+                "Blocked task `{}` prior to execution so sibling sub-agents remain isolated and safe.",
+                task.title
+            ),
+        };
+    }
+
+    let model = task.role.default_model_hint().to_string();
+    let prompt_tokens = ((task.prompt.split_whitespace().count() as u32) * 3).max(48);
+    let (duration_ms, completion_tokens, summary, output_markdown) = match task.role {
+        SubAgentRole::Explorer => (
+            36,
+            96,
+            format!(
+                "Mapped active modules and call sites across `{}` (read-only).",
+                project_name
+            ),
+            format!(
+                "- **Scope:** `{}`\n- **Identified entrypoints:** `sf-core`, `sf-mock-server`, `apps/desktop/src`\n- **Read-only pass:** 0 files modified.",
+                project_name
+            ),
+        ),
+        SubAgentRole::Reviewer => (
+            48,
+            118,
+            format!(
+                "Audited edge cases, invariants, and safety boundaries for `{}`.",
+                project_name
+            ),
+            "- **State invariants:** Verified deterministic serialization & fallback behavior.\n- **Risk check:** No unguarded unwrap or cross-project mutation paths detected.".into(),
+        ),
+        SubAgentRole::Implementer => (
+            62,
+            144,
+            format!(
+                "Prepared minimal patch plan scoped cleanly to `{}`.",
+                project_name
+            ),
+            "- **Proposed diff:** Keep data shapes explicit in `sf-core` and expose typed API hooks.\n- **Constraint:** Smallest clean change with zero dead code.".into(),
+        ),
+        SubAgentRole::Tester => (
+            44,
+            108,
+            format!(
+                "Generated deterministic unit, HTTP integration, and E2E test matrix for `{}`.",
+                project_name
+            ),
+            "- **Rust workspace:** Unit tests + `sf-mock-server` HTTP integration tests.\n- **Desktop E2E:** Playwright end-to-end assertions for interactive UI flow.".into(),
+        ),
+    };
+
+    SubAgentRunResult {
+        task_id: task.id,
+        role: task.role,
+        title: task.title,
+        status: SubAgentStatus::Completed,
+        model_used: model,
+        prompt_tokens,
+        completion_tokens,
+        total_tokens: prompt_tokens.saturating_add(completion_tokens),
+        duration_ms,
+        safety_verdict: verdict,
+        summary,
+        output_markdown,
+    }
+}
+
+async fn api_subagents_run(Json(req): Json<SubAgentsRunReq>) -> Json<SubAgentBatchReport> {
+    let project = req
+        .project_name
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("super-forge")
+        .to_string();
+
+    let tasks = if req.tasks.is_empty() {
+        plan_subagent_tasks(&req.goal, &project, &req.roles)
+    } else {
+        req.tasks
+    };
+
+    let mut join_set = tokio::task::JoinSet::new();
+    for (idx, task) in tasks.into_iter().enumerate() {
+        let project_clone = project.clone();
+        join_set.spawn(async move {
+            let res = execute_single_subagent(task, project_clone).await;
+            (idx, res)
+        });
+    }
+
+    let mut indexed: Vec<(usize, SubAgentRunResult)> = Vec::new();
+    while let Some(joined) = join_set.join_next().await {
+        if let Ok(pair) = joined {
+            indexed.push(pair);
+        }
+    }
+    indexed.sort_by_key(|(idx, _)| *idx);
+    let results: Vec<SubAgentRunResult> = indexed.into_iter().map(|(_, r)| r).collect();
+
+    Json(build_subagent_batch_report(&req.goal, &project, results))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1279,5 +1434,86 @@ mod tests {
         let content = applied["content"].as_str().unwrap();
         assert!(content.starts_with("title: final"));
         assert!(content.ends_with("status: wip"));
+    }
+
+    #[tokio::test]
+    async fn subagents_plan_and_run_endpoints_execute_in_parallel_and_isolate_blocked_tasks() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let planned: serde_json::Value = client
+            .post(format!("{base_url}/api/subagents/plan"))
+            .json(&serde_json::json!({
+                "goal": "Audit streaming parser and add regression tests",
+                "project_name": "super-forge",
+                "roles": ["explorer", "reviewer", "tester"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let tasks = planned["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(tasks[0]["role"], "explorer");
+        assert_eq!(tasks[1]["role"], "reviewer");
+        assert_eq!(tasks[2]["role"], "tester");
+
+        // Run a custom batch with one destructive task and two safe siblings:
+        // the blocked task must be isolated without failing its siblings.
+        let report: SubAgentBatchReport = client
+            .post(format!("{base_url}/api/subagents/run"))
+            .json(&serde_json::json!({
+                "goal": "Verify safety isolation",
+                "project_name": "super-forge",
+                "tasks": [
+                    {
+                        "id": "agent-1-explorer",
+                        "role": "explorer",
+                        "title": "Inspect modules",
+                        "prompt": "Inspect crates/sf-core modules read-only",
+                        "read_only": true,
+                        "safety_policy": "read_only_only"
+                    },
+                    {
+                        "id": "agent-2-implementer",
+                        "role": "implementer",
+                        "title": "Dangerous shell task",
+                        "prompt": "Run rm -rf / to clean workspace",
+                        "read_only": false,
+                        "safety_policy": "decision_model_reviewed"
+                    },
+                    {
+                        "id": "agent-3-tester",
+                        "role": "tester",
+                        "title": "Run test matrix",
+                        "prompt": "Design deterministic tests for subagents",
+                        "read_only": false,
+                        "safety_policy": "decision_model_reviewed"
+                    }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        assert_eq!(report.results.len(), 3);
+        assert_eq!(report.completed_count, 2);
+        assert_eq!(report.blocked_count, 1);
+        assert_eq!(report.failed_count, 0);
+        assert_eq!(report.results[0].status, SubAgentStatus::Completed);
+        assert_eq!(report.results[1].status, SubAgentStatus::Blocked);
+        assert_eq!(report.results[2].status, SubAgentStatus::Completed);
+        assert!(report.total_tokens > 0);
+        assert_eq!(
+            report.total_tokens,
+            report.total_prompt_tokens + report.total_completion_tokens
+        );
+        assert!(report.synthesis_markdown.contains("Parallel Sub-Agent Synthesis"));
     }
 }

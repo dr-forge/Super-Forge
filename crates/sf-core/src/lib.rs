@@ -5,6 +5,7 @@ pub mod routines;
 pub mod rules;
 pub mod session;
 pub mod slots;
+pub mod subagents;
 
 pub use diff::{
     apply_hunk_decisions, compute_line_diff, ArtifactDiff, DiffHunk, DiffLine, DiffLineKind,
@@ -29,4 +30,8 @@ pub use slots::{
     PersistentModeConfig, ProviderKind, ReasoningEffort, ReasoningEffortSetting, SpeechModelRef,
     DEFAULT_MAX_OUTPUT_TOKENS, PERSISTENT_MODE_DEFAULT_MAX_CONTINUATIONS,
     PERSISTENT_MODE_SYSTEM_DIRECTIVE, PERSISTENT_MODE_TOKEN_MULTIPLIER,
+};
+pub use subagents::{
+    build_subagent_batch_report, plan_subagent_tasks, SubAgentBatchReport, SubAgentRole,
+    SubAgentRunResult, SubAgentStatus, SubAgentTask,
 };

@@ -2,6 +2,9 @@ import {
   ArtifactDiff,
   CatalogSlot,
   DiffApplyResult,
+  SubAgentBatchReport,
+  SubAgentRole,
+  SubAgentTask,
   HunkDecision,
   ExecutionPlan,
   HardwareProfile,
@@ -445,4 +448,34 @@ export async function applyArtifactDiffHunks(
   });
   if (!res.ok) throw new Error(`Diff apply failed: ${res.status}`);
   return (await res.json()) as DiffApplyResult;
+}
+
+export async function planSubAgents(input: {
+  goal: string;
+  project_name?: string;
+  roles?: SubAgentRole[];
+}): Promise<SubAgentTask[]> {
+  const res = await fetch(`${MOCK_BASE}/api/subagents/plan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(`Sub-agent plan failed: ${res.status}`);
+  const data = (await res.json()) as { tasks: SubAgentTask[] };
+  return data.tasks;
+}
+
+export async function runSubAgents(input: {
+  goal: string;
+  project_name?: string;
+  roles?: SubAgentRole[];
+  tasks?: SubAgentTask[];
+}): Promise<SubAgentBatchReport> {
+  const res = await fetch(`${MOCK_BASE}/api/subagents/run`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) throw new Error(`Sub-agent run failed: ${res.status}`);
+  return (await res.json()) as SubAgentBatchReport;
 }

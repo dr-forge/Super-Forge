@@ -5,6 +5,7 @@ import { CommandPalette, PaletteAction } from "./components/CommandPalette";
 import { Composer, SLASH_COMMANDS } from "./components/Composer";
 import { DictationHud } from "./components/DictationHud";
 import { RewindDrawer } from "./components/RewindDrawer";
+import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SettingsModal } from "./components/SettingsModal";
 import {
@@ -42,7 +43,9 @@ import {
   ModelRef,
   ModelSlotsConfig,
   PreferencePriority,
+  ProjectActivitySummary,
   ProjectItem,
+  SubAgentBatchReport,
   ChatCheckpoint,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   effectiveMaxOutputTokens,
@@ -260,6 +263,9 @@ export function App() {
   const [input, setInput] = useState("");
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null);
+  const [subAgentsOpen, setSubAgentsOpen] = useState(false);
+  const [subAgentsRunningProjectId, setSubAgentsRunningProjectId] = useState<string | null>(null);
   const [totalTokens, setTotalTokens] = useState(0);
   const streamAbortRef = useRef<AbortController | null>(null);
 
@@ -437,6 +443,7 @@ export function App() {
       streamAbortRef.current = null;
     }
     setIsStreaming(false);
+    setStreamingSessionId(null);
   }, []);
 
   const openSettings = useCallback((tab: SettingsTab = "models") => {
@@ -951,6 +958,7 @@ export function App() {
     const abortController = new AbortController();
     streamAbortRef.current = abortController;
     setIsStreaming(true);
+    setStreamingSessionId(activeSession.id);
 
     const autoCheckpoint: ChatCheckpoint = {
       id: nextUid("cp-auto"),
@@ -1118,6 +1126,8 @@ export function App() {
         streamAbortRef.current = null;
       }
       setIsStreaming(false);
+      setStreamingSessionId(null);
+    setStreamingSessionId(null);
     }
   };
 
@@ -1228,6 +1238,7 @@ export function App() {
       { id: "branch", label: "Fork current chat branch", section: "Chat", onRun: () => { handleBranchSession(); } },
       { id: "checkpoint", label: "Save rewind checkpoint", section: "Chat", onRun: () => { handleCreateCheckpoint(); } },
       { id: "rewind", label: "Open Rewind Timeline", section: "Chat", onRun: () => setRewindOpen(true) },
+      { id: "subagents", label: "Dispatch Parallel Sub-Agents", section: "Chat", onRun: () => setSubAgentsOpen(true) },
       { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", onRun: () => setPlanMode((v) => !v) },
       { id: "compact", label: "Compact conversation context (/compact)", section: "Chat", onRun: () => { handleCompactSession(); } },
       ...sessions.map((s) => {
@@ -1269,6 +1280,56 @@ export function App() {
     (sessionContextTokens / DEFAULT_CONTEXT_WINDOW_TOKENS) * 100
   );
 
+  const projectActivity = useMemo<Record<string, ProjectActivitySummary>>(() => {
+    const map: Record<string, ProjectActivitySummary> = {};
+    for (const p of projects) {
+      map[p.id] = { runningThreads: 0, pendingPlans: 0, totalThreads: 0 };
+    }
+    for (const s of sessions) {
+      const pid = s.projectId ?? activeProjectId;
+      if (!map[pid]) {
+        map[pid] = { runningThreads: 0, pendingPlans: 0, totalThreads: 0 };
+      }
+      map[pid].totalThreads += 1;
+      if (streamingSessionId === s.id) {
+        map[pid].runningThreads += 1;
+      }
+      if (s.messages.some((m) => m.plan && m.plan.status === "draft")) {
+        map[pid].pendingPlans += 1;
+      }
+    }
+    if (subAgentsRunningProjectId && map[subAgentsRunningProjectId]) {
+      map[subAgentsRunningProjectId].runningThreads += 1;
+    }
+    return map;
+  }, [projects, sessions, activeProjectId, streamingSessionId, subAgentsRunningProjectId]);
+
+  const handleInsertSubAgentSynthesis = (report: SubAgentBatchReport) => {
+    if (!activeSession) return;
+    const msg: ChatMessageItem = {
+      id: `msg-subagents-${Date.now()}`,
+      role: "assistant",
+      content: report.synthesis_markdown,
+      modelUsed: `${report.results.length} parallel sub-agents`,
+      routedVia: "Parallel Sub-Agent Orchestrator",
+      timestamp: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
+    };
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === activeSession.id
+          ? {
+              ...s,
+              title: s.messages.length === 0 ? `Sub-Agents: ${report.goal.slice(0, 34)}` : s.title,
+              messages: [...s.messages, msg],
+              updatedAt: "Just now",
+            }
+          : s
+      )
+    );
+    setTotalTokens((prev) => prev + report.total_tokens);
+    setActiveView("chat");
+  };
+
   const isEmptyHome = activeView === "chat" && (activeSession?.messages.length ?? 0) === 0;
 
   return (
@@ -1284,6 +1345,8 @@ export function App() {
         projects={projects}
         activeSessionId={activeSession?.id ?? ""}
         activeProjectId={activeProjectId}
+        streamingSessionId={streamingSessionId}
+        projectActivity={projectActivity}
         routineCount={routines.filter((r) => r.enabled).length}
         artifactCount={artifacts.length}
         onNewChat={handleNewChat}
@@ -1374,6 +1437,7 @@ export function App() {
             <ProjectsView
               projects={projects}
               activeProjectId={activeProjectId}
+              projectActivity={projectActivity}
               onSelectProject={setActiveProjectId}
               onTogglePinProject={(id) =>
                 setProjects((prev) =>
@@ -1509,6 +1573,15 @@ export function App() {
                   </button>
                 </div>
                 <div className="chat-header-actions">
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => setSubAgentsOpen(true)}
+                    title="Dispatch parallel role-scoped sub-agents with per-agent token accounting"
+                    data-testid="open-subagents-btn"
+                  >
+                    Agents
+                  </button>
                   <button
                     type="button"
                     className="ghost-btn"
@@ -1802,6 +1875,35 @@ export function App() {
         open={paletteOpen}
         actions={paletteActions}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <SubAgentsDrawer
+        open={subAgentsOpen}
+        projectName={
+          projects.find((p) => p.id === (activeSession?.projectId ?? activeProjectId))?.name ??
+          "super-forge"
+        }
+        defaultGoal={input.trim() || activeSession?.title || ""}
+        onRunningChange={(isRunning) =>
+          setSubAgentsRunningProjectId(
+            isRunning ? (activeSession?.projectId ?? activeProjectId) : null
+          )
+        }
+        onInsertSynthesis={handleInsertSubAgentSynthesis}
+        onOpenArtifact={(title, code) => {
+          const item: ArtifactItem = {
+            id: `art-subagents-${Date.now()}`,
+            title,
+            language: "markdown",
+            code,
+            source: "chat",
+            updatedAt: "Just now",
+            accent: "blue",
+          };
+          setArtifacts((prev) => [item, ...prev]);
+          setActiveArtifact({ title: item.title, code: item.code });
+        }}
+        onClose={() => setSubAgentsOpen(false)}
       />
 
       <RewindDrawer

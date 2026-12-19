@@ -272,3 +272,49 @@ export interface DiffApplyResult {
   accepted_hunks: number;
   rejected_hunks: number;
 }
+
+export type SubAgentRole = "explorer" | "reviewer" | "implementer" | "tester";
+export type SubAgentStatus = "queued" | "running" | "completed" | "blocked" | "failed";
+
+export interface SubAgentTask {
+  id: string;
+  role: SubAgentRole;
+  title: string;
+  prompt: string;
+  read_only: boolean;
+  safety_policy: RoutineSafetyPolicy;
+}
+
+export interface SubAgentRunResult {
+  task_id: string;
+  role: SubAgentRole;
+  title: string;
+  status: SubAgentStatus;
+  model_used: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  duration_ms: number;
+  safety_verdict: string;
+  summary: string;
+  output_markdown: string;
+}
+
+export interface SubAgentBatchReport {
+  goal: string;
+  project_name: string;
+  results: SubAgentRunResult[];
+  completed_count: number;
+  blocked_count: number;
+  failed_count: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  total_tokens: number;
+  synthesis_markdown: string;
+}
+
+export interface ProjectActivitySummary {
+  runningThreads: number;
+  pendingPlans: number;
+  totalThreads: number;
+}

@@ -1,4 +1,4 @@
-import { ArtifactItem, McpPluginItem, ProjectItem } from "../types/domain";
+import { ArtifactItem, McpPluginItem, ProjectActivitySummary, ProjectItem } from "../types/domain";
 
 interface ArtifactsGalleryProps {
   artifacts: ArtifactItem[];
@@ -48,6 +48,7 @@ export function ArtifactsGalleryView({
 interface ProjectsViewProps {
   projects: ProjectItem[];
   activeProjectId: string;
+  projectActivity?: Record<string, ProjectActivitySummary>;
   onSelectProject: (id: string) => void;
   onTogglePinProject: (id: string) => void;
   onStartChatInProject: (id: string) => void;
@@ -56,6 +57,7 @@ interface ProjectsViewProps {
 export function ProjectsView({
   projects,
   activeProjectId,
+  projectActivity,
   onSelectProject,
   onTogglePinProject,
   onStartChatInProject,
@@ -74,10 +76,31 @@ export function ProjectsView({
       <div className="projects-grid">
         {projects.map((p) => {
           const isActive = p.id === activeProjectId;
+          const act = projectActivity?.[p.id];
+          const statusLabel =
+            (act?.runningThreads ?? 0) > 0
+              ? `${act?.runningThreads} running`
+              : (act?.pendingPlans ?? 0) > 0
+                ? `${act?.pendingPlans} draft plan`
+                : `${act?.totalThreads ?? 0} thread${(act?.totalThreads ?? 0) === 1 ? "" : "s"}`;
+          const statusKind =
+            (act?.runningThreads ?? 0) > 0
+              ? "running"
+              : (act?.pendingPlans ?? 0) > 0
+                ? "pending"
+                : "idle";
           return (
             <article key={p.id} className={`project-card ${isActive ? "active" : ""}`}>
               <div className="project-card-top">
-                <h3>{p.name}</h3>
+                <div className="project-card-title-row">
+                  <h3>{p.name}</h3>
+                  <span
+                    className={`project-status-pill ${statusKind}`}
+                    data-testid={`project-card-status-${p.id}`}
+                  >
+                    {statusLabel}
+                  </span>
+                </div>
                 <button
                   type="button"
                   className="ghost-btn"
