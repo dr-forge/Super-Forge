@@ -394,3 +394,32 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
 
 3. **Background Streaming Cleanup on Chat Deletion (Bugfix)**
    - Audited `App.tsx` `handleDeleteSession` and fixed a real lifecycle bug where deleting a non-active chat that was still streaming in the background left its SSE request orphaned and `isStreaming` stuck active, while also removing a React state-updater side effect (`setActiveSessionId` called inside `setSessions`). Added a Playwright E2E regression test proving immediate abort and active-chat unlock.
+
+
+---
+
+## 20. Hourly Pass Research Updates — Dec 19, 2026 — 7:00 AM PST
+
+1. **Deterministic Lifecycle Hooks & Fail-Closed Security Guardrails (Claude Code Hooks & arXiv:2612.22175v2)**
+   - Users love Claude Code lifecycle hooks (`PreToolUse`, `PostToolUse`, `Notification`, `Stop`) because critical invariants ("refuse `rm -rf`", "format after edits", "log every command") run deterministically at fixed lifecycle points instead of relying on the model remembering instructions.
+   - However, a Dec 2026 security audit (`Who Guards the Guard?`, arXiv:2612.22175v2) of 2,639 public AI coding-agent hook scripts across 2,051 repositories found **16.0% (422 scripts)** contain fail-open patterns and showed unisolated pre-tool guards can still write host files even while returning Deny.
+   - Sources:
+     - [Nimbalyst — Claude Code Hooks: A Practical Guide with Examples (Dec 6, 2026)](https://nimbalyst.com/blog/claude-code-hooks-guide/)
+     - [i10X — AI Coding Agent Hooks Can Deny Commands Yet Write Host Files (Dec 18, 2026)](https://i10x.ai/news/ai-coding-agent-security-hooks-fail-open-write-host-files-study)
+   - Verification: both fetched this pass via `webFetch`.
+   - **Super Forge action (new feature)**: Shipped end-to-end **Deterministic Lifecycle Hooks & Fail-Closed Guardrail Studio (`/hooks`)** across `sf-core::hooks`, `sf-mock-server` (`/api/hooks*` plus live `PreCommand` enforcement inside `POST /api/commands/run`), Tauri v2 IPC, and `HooksDrawer`, with `fail_closed` defaults, a live security linter flagging `FAIL_OPEN_GUARD` / `OVERLY_BROAD_DENY` / `UNSAFE_HOOK_SINK`, a dry-run simulator, and portable `hooks.json` export.
+
+2. **Compact 600-Token Session Handoff Pack (Stopping Context Rot & Token Waste)**
+   - Power users of Claude Code, ChatGPT, and Codex highlight that pasting a full multi-day transcript into a fresh chat causes context rot, contradictory old attempts, and up to ~87% redundant input token spend, and prefer a structured <=600-token handoff pack (Goal & Constraints, Confirmed Decisions, Artifacts, Next Step).
+   - Source:
+     - [StackReceipt — 600-Token AI Coding Session Handoff Protocol (Dec 18, 2026)](https://gist.github.com/xdswwwj/78b7dab8f57a63c046c0e990c9f27ebc)
+   - Verification: fetched this pass via `webFetch`.
+   - **Super Forge action (existing feature tweak)**: Extended `sf-core::context` (`build_handoff_pack`), `POST /api/context/handoff`, Tauri `build_context_handoff`, and `ContextCompactDrawer` with a one-click **Build 600-Token Handoff** generator, token-savings badge, and **Copy Handoff** button.
+
+3. **Reliability, Predictable Quotas & Desktop Workspace Continuity (Antigravity & ChatGPT/Codex Feedback)**
+   - A synthesis of 301 Hacker News opinions from 259 developers on Google Antigravity (45% overall approval, 42% over the last 90 days) shows developers praise speed (19 praise / 7 complaints) and code quality, while reliability (57 complaints), usage limits (31 complaints), and UX (29 complaints) are the top pain points. Similarly, a Dec 17, 2026 OpenAI Developer Community reflection from a Pro subscriber underscores demand for predictable usage limits and a cohesive local desktop workspace that remembers project state.
+   - Sources:
+     - [DevConsensus — Antigravity Review: What Hacker News Developers Say](https://devconsensus.com/tools/antigravity)
+     - [OpenAI Developer Community — My Reflections as a Long-Term User of ChatGPT, Codex, and the Entire OpenAI Product Ecosystem (Dec 17, 2026)](https://community.openai.com/t/my-reflections-as-a-long-term-user-of-chatgpt-codex-and-the-entire-openai-product-ecosystem/1435232)
+   - Verification: both fetched this pass via `webFetch`.
+   - **Super Forge action (bugfix)**: Fixed a state-lifecycle bug in `App.tsx` where `/clear` left `compactionSnapshot` populated on the cleared chat, allowing deleted messages to be resurrected via `/compact`. Added a Playwright E2E regression test confirming `/clear` purges the snapshot.

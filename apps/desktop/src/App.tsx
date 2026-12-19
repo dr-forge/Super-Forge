@@ -12,6 +12,7 @@ import { UsageLedgerDrawer } from "./components/UsageLedgerDrawer";
 import { TranscriptDrawer, TranscriptDrawerTab } from "./components/TranscriptDrawer";
 import { MemoryDrawer } from "./components/MemoryDrawer";
 import { CrossModelReviewDrawer } from "./components/CrossModelReviewDrawer";
+import { HooksDrawer } from "./components/HooksDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -473,6 +474,7 @@ export function App() {
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
   const [reviewDrawerOpen, setReviewDrawerOpen] = useState(false);
+  const [hooksDrawerOpen, setHooksDrawerOpen] = useState(false);
   const [reviewInitialTitle, setReviewInitialTitle] = useState("");
   const [reviewInitialContent, setReviewInitialContent] = useState("");
   const [reviewInitialFocus, setReviewInitialFocus] = useState("");
@@ -1345,7 +1347,7 @@ export function App() {
       }
       if (cmd === "/clear") {
         stopActiveStream();
-        updateActiveSession((s) => ({ ...s, messages: [], activeHeadId: null, checkpoints: [], updatedAt: nowLabel() }));
+        updateActiveSession((s) => ({ ...s, messages: [], activeHeadId: null, checkpoints: [], compactionSnapshot: null, updatedAt: nowLabel() }));
         setActiveArtifact(null);
         setRewindNotice(null);
         return;
@@ -1464,6 +1466,10 @@ export function App() {
       }
       if (cmd === "/critique") {
         openReviewDrawer({ focus: rawPrompt.slice(cmd.length).trim() });
+        return;
+      }
+      if (cmd === "/hooks") {
+        setHooksDrawerOpen(true);
         return;
       }
     }
@@ -2008,6 +2014,7 @@ export function App() {
       { id: "transcript-export", label: "Export chat transcript (/export)", section: "Chat", onRun: () => openTranscriptDrawer("export") },
       { id: "agent-memory", label: "Open Agent Memory Manager (/memory)", section: "Chat", onRun: () => setMemoryDrawerOpen(true) },
       { id: "cross-model-review", label: "Cross-Model Second-Opinion Review (/critique)", section: "Chat", onRun: () => openReviewDrawer() },
+      { id: "lifecycle-hooks", label: "Open Lifecycle Hooks & Guardrails (/hooks)", section: "Chat", onRun: () => setHooksDrawerOpen(true) },
       { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
@@ -2965,6 +2972,7 @@ export function App() {
 
       <ContextCompactDrawer
         open={contextDrawerOpen}
+        sessionTitle={activeSession?.title}
         rulesText={startupRulesText}
         messages={activeContextTurns}
         windowTokens={DEFAULT_CONTEXT_WINDOW_TOKENS}
@@ -3014,6 +3022,8 @@ export function App() {
         onMemoriesChanged={setMemoryContextBlock}
         onClose={() => setMemoryDrawerOpen(false)}
       />
+
+      <HooksDrawer open={hooksDrawerOpen} onClose={() => setHooksDrawerOpen(false)} />
 
       <CrossModelReviewDrawer
         open={reviewDrawerOpen}

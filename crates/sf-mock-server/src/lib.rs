@@ -33,10 +33,14 @@ use sf_core::{
     CreateMemoryInput, MemoryContextBlock, MemoryError, MemoryExport, MemoryFilter, MemoryKind,
     MemoryScope, MemoryStore, UpdateMemoryInput, UsageSource, DEFAULT_CONTEXT_MAX_CHARS,
     run_cross_model_review, CrossModelReviewReport, CrossModelReviewRequest,
+    build_handoff_pack, HandoffPackRequest, HandoffPackResult,
+    CreateHookInput, HookAuditFinding, HookDefinition, HookError, HookEvalDecision,
+    HookEvaluationRequest, HookEvaluationResult, HookEvent, HookExport, HookRegistry,
+    UpdateHookInput,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
-    CommandAuditEntry, CommandExecutionPolicy, CommandSafetyAssessment,
+    CommandAuditEntry, CommandAuditStatus, CommandExecutionPolicy, CommandSafetyAssessment,
 };
 use sf_dictation::{pass_a_with_style, CleanupStyle};
 use sf_models::{
@@ -55,6 +59,7 @@ pub struct MockServerState {
     pub prompt_queue: Arc<Mutex<PromptQueue>>,
     pub usage_ledger: Arc<Mutex<UsageLedger>>,
     pub memory_store: Arc<Mutex<MemoryStore>>,
+    pub hooks: Arc<Mutex<HookRegistry>>,
 }
 
 impl Default for MockServerState {
@@ -76,6 +81,7 @@ impl Default for MockServerState {
             prompt_queue: Arc::new(Mutex::new(PromptQueue::new())),
             usage_ledger: Arc::new(Mutex::new(UsageLedger::new())),
             memory_store: Arc::new(Mutex::new(MemoryStore::with_defaults())),
+            hooks: Arc::new(Mutex::new(HookRegistry::with_defaults())),
         }
     }
 }
@@ -142,6 +148,11 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/memory/export", get(api_memory_export))
         .route("/api/memory/{id}", patch(api_update_memory).delete(api_delete_memory))
         .route("/api/review/cross-model", post(api_cross_model_review))
+        .route("/api/context/handoff", post(api_context_handoff))
+        .route("/api/hooks", get(api_hooks_list).post(api_hooks_create))
+        .route("/api/hooks/evaluate", post(api_hooks_evaluate))
+        .route("/api/hooks/export", get(api_hooks_export))
+        .route("/api/hooks/{id}", patch(api_hooks_update).delete(api_hooks_delete))
         .layer(cors)
         .with_state(state)
 }
@@ -1347,6 +1358,7 @@ async fn api_command_review(
 }
 
 async fn api_command_run(
+    State(state): State<MockServerState>,
     Json(req): Json<CommandRunReq>,
 ) -> Result<Json<CommandAuditEntry>, ApiError> {
     if req.command.trim().is_empty() {
@@ -1357,6 +1369,35 @@ async fn api_command_run(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "/workspace/super-forge".into());
     let policy = req.policy_mode.unwrap_or_default();
+
+    let hook_eval = state.hooks.lock().unwrap().evaluate(&HookEvaluationRequest {
+        event: HookEvent::PreCommand,
+        payload: req.command.clone(),
+    });
+    if hook_eval.decision == HookEvalDecision::Deny {
+        let base = assess_command_safety(&req.command, &cwd, policy);
+        let reason = hook_eval
+            .warnings
+            .first()
+            .cloned()
+            .unwrap_or_else(|| "Blocked by PreCommand lifecycle hook.".into());
+        return Ok(Json(CommandAuditEntry {
+            id: format!("cmd-{}", Uuid::new_v4().simple()),
+            timestamp_ms: now_epoch_ms(),
+            command: req.command,
+            working_dir: cwd,
+            risk_level: base.risk_level,
+            risk_categories: base.risk_categories,
+            policy_mode: policy,
+            status: CommandAuditStatus::BlockedByPolicy,
+            explanation: reason,
+            reviewed_by: "lifecycle-hook (fail_closed)".into(),
+            exit_code: None,
+            output_preview: String::new(),
+            duration_ms: 0,
+        }));
+    }
+
     Ok(Json(run_sandboxed_command_simulated(
         &req.command,
         &cwd,
@@ -1602,6 +1643,77 @@ async fn api_cross_model_review(
             Json(serde_json::json!({ "error": err.to_string() })),
         )),
     }
+}
+
+async fn api_context_handoff(
+    Json(req): Json<HandoffPackRequest>,
+) -> Result<Json<HandoffPackResult>, ApiError> {
+    build_handoff_pack(&req)
+        .map(Json)
+        .map_err(|e| context_bad_request(e.to_string()))
+}
+
+#[derive(Debug, Serialize)]
+struct HooksListResponse {
+    hooks: Vec<HookDefinition>,
+    audit_findings: Vec<HookAuditFinding>,
+}
+
+fn hook_err(err: HookError) -> ApiError {
+    let status = match err {
+        HookError::NotFound(_) => StatusCode::NOT_FOUND,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, Json(serde_json::json!({ "error": err.to_string() })))
+}
+
+async fn api_hooks_list(State(state): State<MockServerState>) -> Json<HooksListResponse> {
+    let guard = state.hooks.lock().unwrap();
+    Json(HooksListResponse {
+        hooks: guard.list(),
+        audit_findings: guard.audit_all(),
+    })
+}
+
+async fn api_hooks_create(
+    State(state): State<MockServerState>,
+    Json(input): Json<CreateHookInput>,
+) -> Result<(StatusCode, Json<HookDefinition>), ApiError> {
+    let mut guard = state.hooks.lock().unwrap();
+    let created = guard.create(input).map_err(hook_err)?;
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
+async fn api_hooks_update(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+    Json(patch): Json<UpdateHookInput>,
+) -> Result<Json<HookDefinition>, ApiError> {
+    let mut guard = state.hooks.lock().unwrap();
+    let updated = guard.update(&id, patch).map_err(hook_err)?;
+    Ok(Json(updated))
+}
+
+async fn api_hooks_delete(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let mut guard = state.hooks.lock().unwrap();
+    guard.delete(&id).map_err(hook_err)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn api_hooks_evaluate(
+    State(state): State<MockServerState>,
+    Json(req): Json<HookEvaluationRequest>,
+) -> Json<HookEvaluationResult> {
+    let guard = state.hooks.lock().unwrap();
+    Json(guard.evaluate(&req))
+}
+
+async fn api_hooks_export(State(state): State<MockServerState>) -> Json<HookExport> {
+    let guard = state.hooks.lock().unwrap();
+    Json(guard.export_json())
 }
 
 #[cfg(test)]
@@ -2993,5 +3105,155 @@ mod tests {
             .await
             .unwrap();
         assert!(usage["total_events"].as_u64().unwrap() >= 1);
+    }
+
+    #[tokio::test]
+    async fn context_handoff_endpoint_builds_budgeted_markdown_pack() {
+        let base = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let res = client
+            .post(format!("{base}/api/context/handoff"))
+            .json(&serde_json::json!({
+                "title": "Hooks Migration",
+                "focus": "Keep fail-closed defaults",
+                "max_tokens": 600,
+                "messages": [
+                    { "role": "user", "content": "Design deterministic lifecycle hooks for pre-command safety." },
+                    { "role": "assistant", "content": "Decision: default every security hook to fail_closed and expose a dry-run evaluator." }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let body: serde_json::Value = res.json().await.unwrap();
+        assert_eq!(body["within_budget"], true);
+        assert!(body["markdown"].as_str().unwrap().contains("# Session Handoff — Hooks Migration"));
+        assert!(body["markdown"].as_str().unwrap().contains("Keep fail-closed defaults"));
+
+        let empty_res = client
+            .post(format!("{base}/api/context/handoff"))
+            .json(&serde_json::json!({ "messages": [] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty_res.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn hooks_crud_audit_evaluate_export_and_command_enforcement_end_to_end() {
+        let base = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        // 1. Default hooks list & clean audit
+        let list: serde_json::Value = client
+            .get(format!("{base}/api/hooks"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(list["hooks"].as_array().unwrap().len() >= 4);
+        assert!(list["audit_findings"].as_array().unwrap().is_empty());
+
+        // 2. Create a custom PreCommand deny hook
+        let created_res = client
+            .post(format!("{base}/api/hooks"))
+            .json(&serde_json::json!({
+                "name": "Block deploy script",
+                "event": "pre_command",
+                "match_kind": "contains",
+                "pattern": "deploy-prod.sh",
+                "action": "deny",
+                "fail_mode": "fail_closed",
+                "enabled": true,
+                "message": "Blocked by custom PreCommand hook: production deploy script denied."
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created_res.status(), StatusCode::CREATED);
+        let created: serde_json::Value = created_res.json().await.unwrap();
+        let hook_id = created["id"].as_str().unwrap().to_string();
+
+        // 3. Dry-run evaluate returns deny
+        let eval: serde_json::Value = client
+            .post(format!("{base}/api/hooks/evaluate"))
+            .json(&serde_json::json!({
+                "event": "pre_command",
+                "payload": "./scripts/deploy-prod.sh --yes"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(eval["decision"], "deny");
+        assert_eq!(eval["matched_hooks"].as_array().unwrap().len(), 1);
+
+        // 4. Command runner enforces PreCommand deny hook
+        let cmd_run: serde_json::Value = client
+            .post(format!("{base}/api/commands/run"))
+            .json(&serde_json::json!({
+                "command": "./scripts/deploy-prod.sh --yes",
+                "user_approved": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cmd_run["status"], "blocked_by_policy");
+        assert!(cmd_run["explanation"].as_str().unwrap().contains("production deploy script denied"));
+
+        // 5. Switching to fail_open triggers FAIL_OPEN_GUARD audit warning
+        let patch_res = client
+            .patch(format!("{base}/api/hooks/{hook_id}"))
+            .json(&serde_json::json!({ "fail_mode": "fail_open" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(patch_res.status(), StatusCode::OK);
+
+        let audited: serde_json::Value = client
+            .get(format!("{base}/api/hooks"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(audited["audit_findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["code"] == "FAIL_OPEN_GUARD"));
+
+        // 6. Export hooks.json
+        let exported: serde_json::Value = client
+            .get(format!("{base}/api/hooks/export"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(exported["filename"], "hooks.json");
+        assert_eq!(
+            exported["byte_size"].as_u64().unwrap() as usize,
+            exported["content"].as_str().unwrap().len()
+        );
+
+        // 7. Delete custom hook
+        let del_res = client
+            .delete(format!("{base}/api/hooks/{hook_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
     }
 }

@@ -699,3 +699,105 @@ export interface CrossModelReviewReport {
   same_model_warning: string | null;
   markdown_report: string;
 }
+
+// 600-token structured session handoff pack (Context & Compaction tweak)
+export interface HandoffPackResult {
+  markdown: string;
+  estimated_tokens: number;
+  source_tokens: number;
+  tokens_saved: number;
+  reduction_percent: number;
+  within_budget: boolean;
+  turn_count: number;
+}
+
+// Deterministic Lifecycle Hooks & Fail-Closed Guardrail Studio (/hooks)
+export type HookEvent =
+  | "pre_command"
+  | "post_command"
+  | "pre_send"
+  | "on_artifact"
+  | "on_stop";
+
+export type HookAction = "deny" | "require_approval" | "warn" | "log";
+export type HookFailMode = "fail_closed" | "fail_open";
+export type HookMatchKind = "contains" | "prefix" | "glob";
+export type HookAuditSeverity = "high" | "medium";
+export type HookEvalDecision = "allow" | "warn" | "require_approval" | "deny";
+
+export interface HookDefinition {
+  id: string;
+  name: string;
+  event: HookEvent;
+  match_kind: HookMatchKind;
+  pattern: string;
+  action: HookAction;
+  fail_mode: HookFailMode;
+  enabled: boolean;
+  description: string;
+  message: string;
+  built_in: boolean;
+}
+
+export interface CreateHookPayload {
+  name: string;
+  event: HookEvent;
+  match_kind?: HookMatchKind;
+  pattern: string;
+  action: HookAction;
+  fail_mode?: HookFailMode;
+  enabled?: boolean;
+  description?: string;
+  message?: string;
+}
+
+export interface UpdateHookPayload {
+  name?: string;
+  event?: HookEvent;
+  match_kind?: HookMatchKind;
+  pattern?: string;
+  action?: HookAction;
+  fail_mode?: HookFailMode;
+  enabled?: boolean;
+  description?: string;
+  message?: string;
+}
+
+export interface HookAuditFinding {
+  hook_id: string;
+  hook_name: string;
+  severity: HookAuditSeverity;
+  code: string;
+  detail: string;
+}
+
+export interface HooksListResponse {
+  hooks: HookDefinition[];
+  audit_findings: HookAuditFinding[];
+}
+
+export interface HookMatchTrace {
+  hook_id: string;
+  hook_name: string;
+  action: HookAction;
+  fail_mode: HookFailMode;
+  message: string;
+}
+
+export interface HookEvaluationResult {
+  event: HookEvent;
+  payload: string;
+  decision: HookEvalDecision;
+  matched_hooks: HookMatchTrace[];
+  warnings: string[];
+  evaluated_count: number;
+}
+
+export interface HookExport {
+  filename: string;
+  format: string;
+  hook_count: number;
+  enabled_count: number;
+  byte_size: number;
+  content: string;
+}

@@ -2,6 +2,7 @@ pub mod compare;
 pub mod context;
 pub mod diff;
 pub mod gating;
+pub mod hooks;
 pub mod plan;
 pub mod queue;
 pub mod review;
@@ -56,8 +57,9 @@ pub use subagents::{
     SubAgentRunResult, SubAgentStatus, SubAgentTask,
 };
 pub use context::{
-    compact_context, compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
-    ContextBudgetRequest, ContextBudgetStatus, ContextError, ContextTurn,
+    build_handoff_pack, compact_context, compute_context_budget, CompactionRequest,
+    CompactionResult, ContextBudget, ContextBudgetRequest, ContextBudgetStatus, ContextError,
+    ContextTurn, HandoffPackRequest, HandoffPackResult, DEFAULT_HANDOFF_MAX_TOKENS,
     DEFAULT_KEEP_RECENT_MESSAGES,
 };
 
@@ -86,4 +88,12 @@ pub use memory::{
 pub use review::{
     run_cross_model_review, CrossModelReviewReport, CrossModelReviewRequest, ReviewError,
     ReviewFinding, ReviewMode, ReviewSeverity, ReviewVerdict, MAX_REVIEW_CONTENT_CHARS,
+};
+
+pub use hooks::{
+    audit_hook, glob_match, CreateHookInput, HookAction, HookAuditFinding, HookAuditSeverity,
+    HookDefinition, HookError, HookEvalDecision, HookEvaluationRequest, HookEvaluationResult,
+    HookEvent, HookExport, HookFailMode, HookMatchKind, HookMatchTrace, HookRegistry,
+    UpdateHookInput, MAX_HOOKS, MAX_HOOK_MESSAGE_CHARS, MAX_HOOK_NAME_CHARS,
+    MAX_HOOK_PATTERN_CHARS,
 };

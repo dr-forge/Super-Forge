@@ -13,6 +13,8 @@ pub const DEFAULT_AUTO_COMPACT_THRESHOLD_PERCENT: u8 = 75;
 pub const CRITICAL_USAGE_PERCENT: f64 = 90.0;
 /// Default number of most recent messages kept verbatim by compaction.
 pub const DEFAULT_KEEP_RECENT_MESSAGES: usize = 4;
+/// Default target token budget for a fresh-session handoff pack.
+pub const DEFAULT_HANDOFF_MAX_TOKENS: usize = 600;
 
 const EXCERPT_CHARS: usize = 160;
 const MAX_GOAL_LINES: usize = 6;
@@ -34,6 +36,8 @@ pub enum ContextError {
     InvalidThreshold(u8),
     #[error("keep_recent must be at least 1, got {0}")]
     InvalidKeepRecent(usize),
+    #[error("conversation has no messages to package into a handoff")]
+    EmptyConversation,
     #[error(
         "not enough messages to compact: {message_count} message(s) with keep_recent={keep_recent}; need at least {needed}"
     )]
@@ -307,6 +311,146 @@ pub fn compact_context(req: &CompactionRequest) -> Result<CompactionResult, Cont
     })
 }
 
+/// Input for [`build_handoff_pack`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct HandoffPackRequest {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub messages: Vec<ContextTurn>,
+    #[serde(default)]
+    pub focus: Option<String>,
+    #[serde(default)]
+    pub max_tokens: Option<usize>,
+}
+
+/// Compact, structured Markdown handoff pack designed to seed a fresh session
+/// without pasting a huge raw transcript (avoids context rot & redundant input spend).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HandoffPackResult {
+    pub markdown: String,
+    pub estimated_tokens: usize,
+    pub source_tokens: usize,
+    pub tokens_saved: usize,
+    pub reduction_percent: f64,
+    pub within_budget: bool,
+    pub turn_count: usize,
+}
+
+/// Builds a token-budgeted (default 600 tokens) structured Markdown session handoff pack.
+pub fn build_handoff_pack(req: &HandoffPackRequest) -> Result<HandoffPackResult, ContextError> {
+    if req.messages.is_empty() {
+        return Err(ContextError::EmptyConversation);
+    }
+    let max_tokens = req.max_tokens.unwrap_or(DEFAULT_HANDOFF_MAX_TOKENS);
+    if max_tokens == 0 {
+        return Err(ContextError::InvalidWindow);
+    }
+
+    let title = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Active Session");
+
+    let mut goals = Vec::new();
+    let mut decisions = Vec::new();
+    let mut artifacts = Vec::new();
+
+    for m in &req.messages {
+        if m.role == "user" {
+            push_unique(&mut goals, excerpt(&m.content), 4);
+        } else {
+            let decision = m
+                .content
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty() && !l.starts_with("```"))
+                .unwrap_or("");
+            push_unique(&mut decisions, excerpt(decision), 4);
+        }
+        for cue in artifact_cues(&m.content) {
+            push_unique(&mut artifacts, cue, 5);
+        }
+    }
+
+    let latest_user = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| excerpt(&m.content));
+    let latest_assistant = req
+        .messages
+        .iter()
+        .rev()
+        .find(|m| m.role != "user")
+        .map(|m| excerpt(&m.content));
+
+    let mut lines = vec![format!("# Session Handoff — {}", excerpt(title))];
+    if let Some(focus) = req.focus.as_deref().map(str::trim).filter(|f| !f.is_empty()) {
+        lines.push(format!("Focus: {}", excerpt(focus)));
+    }
+    lines.push(String::new());
+    lines.push("## 1. Goal & Constraints".into());
+    if goals.is_empty() {
+        lines.push("- Continue from the latest workspace state.".into());
+    } else {
+        lines.extend(goals.iter().map(|g| format!("- {g}")));
+    }
+
+    lines.push(String::new());
+    lines.push("## 2. Confirmed Decisions (Do Not Re-Litigate)".into());
+    if decisions.is_empty() {
+        lines.push("- None recorded yet.".into());
+    } else {
+        lines.extend(decisions.iter().map(|d| format!("- {d}")));
+    }
+
+    if !artifacts.is_empty() {
+        lines.push(String::new());
+        lines.push("## 3. Artifacts & Files".into());
+        lines.extend(artifacts.iter().map(|a| format!("- {a}")));
+    }
+
+    lines.push(String::new());
+    lines.push("## 4. Latest State & Next Step".into());
+    if let Some(u) = latest_user {
+        lines.push(format!("- Last user ask: {u}"));
+    }
+    if let Some(a) = latest_assistant {
+        lines.push(format!("- Last assistant output: {a}"));
+    }
+
+    let mut markdown = lines.join("\n");
+    let max_chars = max_tokens.saturating_mul(4);
+    if markdown.chars().count() > max_chars {
+        let mut truncated: String = markdown.chars().take(max_chars.saturating_sub(1)).collect();
+        truncated.push('…');
+        markdown = truncated;
+    }
+
+    let source_tokens: usize = req.messages.iter().map(|m| estimate_token_count(&m.content)).sum();
+    let estimated_tokens = estimate_token_count(&markdown);
+    let tokens_saved = source_tokens.saturating_sub(estimated_tokens);
+    let reduction_percent = if source_tokens > 0 && estimated_tokens < source_tokens {
+        round_tenth((tokens_saved as f64 / source_tokens as f64) * 100.0)
+    } else {
+        0.0
+    };
+
+    Ok(HandoffPackResult {
+        within_budget: estimated_tokens <= max_tokens,
+        markdown,
+        estimated_tokens,
+        source_tokens,
+        tokens_saved,
+        reduction_percent,
+        turn_count: req.messages.len(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -467,6 +611,45 @@ mod tests {
         // Exactly one older message is enough.
         let ok = compact_context(&CompactionRequest { messages: messages[..5].to_vec(), keep_recent: Some(4), focus: None }).unwrap();
         assert_eq!((ok.compacted_count, ok.kept_count), (1, 4));
+    }
+
+    #[test]
+    fn handoff_pack_builds_structured_budgeted_markdown() {
+        let messages = long_conversation();
+        let pack = build_handoff_pack(&HandoffPackRequest {
+            title: Some("Auth Migration".into()),
+            messages: messages.clone(),
+            focus: Some("Finish cookie signing".into()),
+            max_tokens: Some(600),
+        })
+        .unwrap();
+        assert!(pack.within_budget);
+        assert!(pack.estimated_tokens <= 600);
+        assert!(pack.tokens_saved > 0);
+        assert!(pack.reduction_percent > 0.0);
+        assert_eq!(pack.turn_count, messages.len());
+        assert!(pack.markdown.contains("# Session Handoff — Auth Migration"));
+        assert!(pack.markdown.contains("## 1. Goal & Constraints"));
+        assert!(pack.markdown.contains("## 2. Confirmed Decisions"));
+        assert!(pack.markdown.contains("## 3. Artifacts & Files"));
+        assert!(pack.markdown.contains("## 4. Latest State & Next Step"));
+        assert!(pack.markdown.contains("Focus: Finish cookie signing"));
+    }
+
+    #[test]
+    fn handoff_pack_rejects_empty_and_zero_budget() {
+        assert_eq!(
+            build_handoff_pack(&HandoffPackRequest::default()),
+            Err(ContextError::EmptyConversation)
+        );
+        assert_eq!(
+            build_handoff_pack(&HandoffPackRequest {
+                messages: vec![turn("user", "hello")],
+                max_tokens: Some(0),
+                ..Default::default()
+            }),
+            Err(ContextError::InvalidWindow)
+        );
     }
 
     #[test]
