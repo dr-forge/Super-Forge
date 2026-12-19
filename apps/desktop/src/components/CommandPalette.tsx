@@ -9,6 +9,18 @@ export interface PaletteAction {
   onRun: () => void;
 }
 
+const SNIPPET_CONTEXT = 32;
+
+/** Single-line excerpt of `text` around the first case-insensitive occurrence of `query`. */
+export function matchSnippet(text: string, query: string): string | null {
+  const flat = text.replace(/\s+/g, " ").trim();
+  const at = flat.toLowerCase().indexOf(query.toLowerCase());
+  if (!query || at === -1) return null;
+  const start = Math.max(0, at - SNIPPET_CONTEXT);
+  const end = Math.min(flat.length, at + query.length + SNIPPET_CONTEXT * 2);
+  return (start > 0 ? "…" : "") + flat.slice(start, end) + (end < flat.length ? "…" : "");
+}
+
 interface CommandPaletteProps {
   open: boolean;
   actions: PaletteAction[];
@@ -33,13 +45,27 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return actions;
-    return actions.filter(
-      (a) =>
-        a.label.toLowerCase().includes(q) ||
-        a.section.toLowerCase().includes(q) ||
-        (a.subtitle && a.subtitle.toLowerCase().includes(q)) ||
-        (a.searchText && a.searchText.toLowerCase().includes(q))
-    );
+    return actions
+      .filter(
+        (a) =>
+          a.label.toLowerCase().includes(q) ||
+          a.section.toLowerCase().includes(q) ||
+          (a.subtitle && a.subtitle.toLowerCase().includes(q)) ||
+          (a.searchText && a.searchText.toLowerCase().includes(q))
+      )
+      .map((a) => {
+        // When a chat matched only through older message text, preview the matching
+        // passage instead of the latest message so the hit is recognizable.
+        if (
+          a.searchText &&
+          !a.label.toLowerCase().includes(q) &&
+          !(a.subtitle && a.subtitle.toLowerCase().includes(q))
+        ) {
+          const snippet = matchSnippet(a.searchText, query.trim());
+          if (snippet) return { ...a, subtitle: snippet };
+        }
+        return a;
+      });
   }, [actions, query]);
 
   useEffect(() => {

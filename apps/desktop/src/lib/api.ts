@@ -23,6 +23,12 @@ import {
   RoutineSafetyPolicy,
   ScheduledRoutine,
   SkillDefinition,
+  TranscriptExport,
+  TranscriptExportFormat,
+  TranscriptExportScope,
+  TranscriptMessage,
+  TranscriptSearchResult,
+  TranscriptSession,
   SkillExpansion,
   SkillScope,
   WorkspaceRulesItem,
@@ -950,4 +956,31 @@ export async function exportUsageCsv(sessionId?: string): Promise<string> {
   const res = await fetch(`${MOCK_BASE}/api/usage/export.csv${qs}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.text();
+}
+
+/** Cross-chat transcript search (Tauri IPC in desktop, mock server HTTP in web/Playwright). */
+export async function searchTranscripts(input: {
+  query: string;
+  case_sensitive?: boolean;
+  include_inactive_branches?: boolean;
+  limit?: number;
+  sessions: TranscriptSession[];
+}): Promise<TranscriptSearchResult> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<TranscriptSearchResult>("search_chat_transcripts", { request: input });
+  return postJson<TranscriptSearchResult>("/api/transcripts/search", input);
+}
+
+/** Portable Markdown / JSON transcript export of the active branch or all branches. */
+export async function exportTranscript(input: {
+  title: string;
+  format: TranscriptExportFormat;
+  scope: TranscriptExportScope;
+  messages: TranscriptMessage[];
+  active_head_id: string | null;
+  exported_at?: string;
+}): Promise<TranscriptExport> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<TranscriptExport>("export_chat_transcript", { request: input });
+  return postJson<TranscriptExport>("/api/transcripts/export", input);
 }

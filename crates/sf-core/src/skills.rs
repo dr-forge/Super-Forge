@@ -18,6 +18,8 @@ pub const RESERVED_SLASH_COMMANDS: &[&str] = &[
     "/run",
     "/queue",
     "/usage",
+    "/find",
+    "/export",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

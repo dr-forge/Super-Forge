@@ -1519,4 +1519,117 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.getByTestId("close-usage-ledger-btn").click();
     await expect(drawer).toHaveCount(0);
   });
+
+  test("Plan Mode persistence regression: Read-Only Plan Mode survives reload", async ({ page }) => {
+    await page.goto("/");
+    const planToggle = page.getByTestId("plan-mode-toggle");
+    await expect(planToggle).toHaveAttribute("aria-pressed", "false");
+    await planToggle.click();
+    await expect(planToggle).toHaveAttribute("aria-pressed", "true");
+    await page.reload();
+    await expect(page.getByTestId("plan-mode-toggle")).toHaveAttribute("aria-pressed", "true");
+
+    // Disabling it persists too.
+    await page.getByTestId("plan-mode-toggle").click();
+    await expect(page.getByTestId("plan-mode-toggle")).toHaveAttribute("aria-pressed", "false");
+    await page.reload();
+    await expect(page.getByTestId("plan-mode-toggle")).toHaveAttribute("aria-pressed", "false");
+  });
+
+  test("Command palette tweak: chat matched by older message shows the matching passage snippet", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("prompt-input").fill("Kick off architecture review");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+    await page.getByTestId("prompt-input").fill("Investigate quartz-beacon-4417 drift");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(2, { timeout: 5000 });
+    await page.getByTestId("prompt-input").fill("Unrelated closing remark about lunch");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(3, { timeout: 5000 });
+
+    await page.keyboard.press("Control+k");
+    await page.getByTestId("palette-input").fill("quartz-beacon-4417");
+    const item = page.locator(".palette-item", { hasText: "Kick off architecture review" }).first();
+    await expect(item.locator(".palette-subtitle")).toContainText("quartz-beacon-4417");
+    await page.keyboard.press("Escape");
+  });
+
+  test("Transcript search (/find) finds messages across chats with snippets and jumps to the match", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("prompt-input").fill("Trace the obsidian-relay-7721 timeout");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+    await page.getByTestId("new-chat-btn").click();
+    await page.getByTestId("prompt-input").fill("Second chat about gardening");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-user").first()).toContainText("gardening", { timeout: 5000 });
+
+    // Open via /find <query>
+    await page.getByTestId("prompt-input").fill("/find OBSIDIAN-RELAY-7721");
+    await page.getByTestId("send-btn").click();
+    const drawer = page.getByTestId("transcript-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId("transcript-search-input")).toHaveValue("OBSIDIAN-RELAY-7721");
+    const hits = page.getByTestId("transcript-hit");
+    await expect(hits.first()).toBeVisible();
+    const hitCount = await hits.count();
+    expect(hitCount).toBeGreaterThanOrEqual(1);
+    await expect(page.getByTestId("transcript-search-summary")).toContainText(`${hitCount} matching message`);
+    await expect(hits.first().locator("mark")).toHaveText("obsidian-relay-7721");
+
+    // Case-sensitive search with uppercase query finds nothing.
+    await page.getByTestId("transcript-case-toggle").check();
+    await expect(page.getByTestId("transcript-no-results")).toBeVisible();
+    await page.getByTestId("transcript-case-toggle").uncheck();
+    await expect(hits).toHaveCount(hitCount);
+
+    // "This chat" scope excludes the other chat's messages.
+    await page.getByTestId("transcript-scope-active").click();
+    await expect(page.getByTestId("transcript-no-results")).toBeVisible();
+    await page.getByTestId("transcript-scope-all").click();
+    await expect(hits).toHaveCount(hitCount);
+
+    // Jump switches to the first chat and highlights the matching message.
+    await hits.first().click();
+    await expect(drawer).toHaveCount(0);
+    await expect(page.getByTestId("message-user").first()).toContainText("obsidian-relay-7721");
+    await expect(page.locator('.message-row[data-search-hit="true"]')).toContainText("obsidian-relay-7721");
+
+    // Ctrl+Shift+F opens the drawer; Escape closes it.
+    await page.keyboard.press("Control+Shift+F");
+    await expect(page.getByTestId("transcript-drawer")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("transcript-drawer")).toHaveCount(0);
+  });
+
+  test("Transcript export (/export) previews Markdown and JSON and downloads the file", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("prompt-input").fill("Draft export-check-3302 notes");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    await page.getByTestId("prompt-input").fill("/export");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("transcript-export-panel")).toBeVisible();
+    const preview = page.getByTestId("transcript-export-preview");
+    await expect(preview).toContainText("_Exported from Super Forge · active branch · 2 messages_");
+    await expect(preview).toContainText("## You");
+    await expect(preview).toContainText("Draft export-check-3302 notes");
+    await expect(preview).toContainText("## Super Forge");
+    await expect(page.getByTestId("transcript-export-stats")).toContainText("2 messages (1 you · 1 Super Forge)");
+
+    const mdDownload = page.waitForEvent("download");
+    await page.getByTestId("transcript-download-btn").click();
+    const md = await mdDownload;
+    expect(md.suggestedFilename()).toMatch(/^super-forge-.*\.md$/);
+    await expect(page.getByTestId("transcript-export-notice")).toContainText("Downloaded");
+
+    await page.getByTestId("transcript-format-json").click();
+    await expect(preview).toContainText('"format": "super-forge-transcript"');
+    await expect(page.getByTestId("transcript-export-filename")).toContainText(".json");
+    const jsonDownload = page.waitForEvent("download");
+    await page.getByTestId("transcript-download-btn").click();
+    expect((await jsonDownload).suggestedFilename()).toMatch(/\.json$/);
+  });
 });
