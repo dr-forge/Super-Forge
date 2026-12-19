@@ -41,6 +41,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/rag", description: "Open Local Knowledge Base & Cited RAG Studio (/rag [query])" },
   { command: "/research", description: "Open Local-First Deep Research Studio with editable plan & cited report (/research [topic])" },
   { command: "/git", description: "Open Local-First Git & PR Workflow Workbench: status, diffs, pre-commit checks, commit & PR drafts" },
+  { command: "/live", description: "Open Live Multimodal Mode (Skydive-style audio, screen share, camera & image workbench)" },
   { command: "/settings", description: "Open Settings" },
 ];
 

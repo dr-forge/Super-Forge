@@ -521,3 +521,43 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
 - **Bugfix**: `sf-dictation` Pass A "scratch that" / "never mind" kept a cancelled clause when that clause ended with sentence punctuation right before the cue ("send it to bob period scratch that send it to alice period" became "send it to bob. Send it to alice."). The terminator that closes the cancelled clause is now skipped when searching back for the previous sentence boundary.
 - **Existing Feature Tweak**: Dictation gained one-click Command Mode rewrite presets (Shorten, Friendlier, Fix Grammar, Bulletize) in Settings → Dictation, and a compact Privacy & Safety Guard badge ("Local-first · Mic active only while held/latched · Password/terminal fields excluded") in Settings and the Dictation HUD; the HUD also shows the active Command Mode instruction.
 - **New Feature**: **Local-First Git & PR Workflow Workbench (`/git`)** with branch status, reading-order file list, colored diff viewer, Pre-Commit Safety Checks, Conventional Commit draft, and PR description + manual test checklist with Artifact Canvas and /critique handoff.
+
+
+## 25. Hourly Pass Research Updates — Dec 19, 2026 — 12:00 PM PST
+
+### Pass: Dec 19, 2026 — 12:00 PM PST
+
+### Verified User Feedback & Industry Signals (Fetched & Verified Dec 19, 2026)
+
+1. **OpenAI Codex Desktop App Review (Wetheflywheel, Sep 16, 2026)**
+   - [Wetheflywheel — OpenAI Codex Desktop App Review (Sep 16, 2026)](https://wetheflywheel.com/en/guides/codex-desktop-app-review/):
+     - Dislikes: "Panel spacing is tight, typography doesn't separate code from system messages clearly, and keyboard shortcuts aren't consistently discoverable."
+     - Also: "Cloud-first: code runs in OpenAI's sandboxes, not on the developer's machine... a hard no for teams with data-residency or air-gapped requirements."
+   - **Takeaway for Super Forge**: make keyboard shortcuts and slash commands consistently discoverable via crisp `<kbd>` badges in the Command Palette, and keep execution & multimodal capture strictly local-first.
+
+2. **OpenAI Codex App Review (Awesome Agents, Feb 27, 2026)**
+   - [Awesome Agents — Review: OpenAI Codex App (Feb 27, 2026)](https://awesomeagents.ai/reviews/review-openai-codex-app/):
+     - Likes: "Worktrees, automations, and parallel agent threads make it uniquely powerful for managing complex, long-running coding tasks."
+     - Dislikes: "macOS-only at launch (Apple Silicon required), restrictive Plus tier limits, and privacy concerns around cloud execution."
+   - **Takeaway for Super Forge**: ship native Linux desktop builds with transparent local-first privacy guarantees and zero cloud-capture surprises.
+
+3. **Claude Cowork vs Claude Code (Rough Works, Dec 11, 2026)**
+   - [Rough Works — Claude Cowork vs Claude Code (Dec 11, 2026)](https://roughworks.ca/blog/claude-cowork-vs-claude-code/):
+     - Insight: "Anthropic's announcement says it built Cowork 'as a separate place for bigger work', and that people found deciding where a task belonged was the frustrating part."
+     - Also: "Both now default to Auto for most people. A safety check approves most actions instead of you. Know which mode you're in before you start."
+   - **Takeaway for Super Forge**: display the active execution mode ("Plan Mode (Read-Only)", "Auto-Delegate", or "Standard") directly inside the Command Palette footer so users always know which mode they are in before running a command.
+
+4. **Google Antigravity vs Cursor (MorphLLM, Dec 19, 2026)**
+   - [MorphLLM — Google Antigravity vs Cursor (Dec 19, 2026)](https://www.morphllm.com/comparisons/google-antigravity-vs-cursor):
+     - Likes: "Antigravity 2.0 leads on the Gemini 4 model line, two surfaces (desktop and CLI), parallel subagents, and a self-hosting SDK. Cursor leads on a mature single-editor workflow, a plan pool that includes Grok and Composer models for everyday coding, and agentic code review."
+   - **Takeaway for Super Forge**: combine multi-surface multimodal workflows with a unified, calm single-desktop workspace.
+
+5. **Claude Artifacts vs ChatGPT Canvas (TryArtifacts, Nov 9, 2026)**
+   - [TryArtifacts — Claude Artifacts vs ChatGPT Canvas (Nov 9, 2026)](https://tryartifacts.com/blog/claude-artifacts-vs-chatgpt-canvas):
+     - Insight: Users valued having both side-by-side editing (Canvas) and standalone reusable outputs (Artifacts) in one unified workspace rather than losing one when modes shift.
+   - **Takeaway for Super Forge**: give Live Multimodal Mode (`/live`) 1-click handoff to both active Chat and the Artifact Canvas so multimodal session outputs stay reusable in one unified workspace.
+
+### Shipped in This Pass (Dec 19, 2026 — 12:00 PM PST)
+- **Bugfix**: `unquote_path` in `crates/sf-core/src/git_workflow.rs` did not decode Git's C-style 3-digit octal UTF-8 escape sequences (e.g., `"docs/caf\303\251.md"`), corrupting non-ASCII filenames into literal digits (`"docs/caf303251.md"`) in `git status --porcelain` and `git diff --numstat` parsing. Fixed `unquote_path` to decode octal escapes and control escapes into raw UTF-8 bytes (`String::from_utf8_lossy`), verified by regression test `git_workflow::tests::unquote_path_decodes_git_octal_utf8_escapes`.
+- **Existing Feature Tweak**: Upgraded `CommandPalette` (`apps/desktop/src/components/CommandPalette.tsx` + `App.tsx` + `styles.css`) with optional `shortcut?: string` `<kbd>` badges on registered actions (`Ctrl+K`, `/live`, `/git`, `/research`, `/rag`, `/hooks`, `/critique`, `/memory`, `/rewind`, `/compare`, `Settings`, etc.) plus a footer bar displaying the active execution mode (`Plan Mode (Read-Only)` / `Auto-Delegate` / `Standard`) and keyboard navigation hints (`↑↓ Navigate · ↵ Run · Esc Close`).
+- **New Feature**: **Live Multimodal Mode (`/live`) — Skydive-Style Audio + Video/Screen + Image Workbench**, wired end-to-end across `sf-core::live_multimodal`, `sf-mock-server` (`/api/live/sessions*`), Tauri v2 IPC (`live_*`), and `LiveMultimodalDrawer.tsx` with polite Slot 4 capability gating (`checkCapability(modelSlots, "live_multimodal")`), 1-click jump to Settings → Model Setup, per-channel capture toggles (Mic Audio, Screen Share, Camera), `Local-First · No cloud capture` privacy badge, instant `Mute All` kill switch, live turn timeline with latency telemetry, and 1-click handoff to Chat or Artifact Canvas.

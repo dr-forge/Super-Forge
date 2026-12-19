@@ -77,6 +77,13 @@ import {
   GitFileDiff,
   GitCommitDraft,
   GitPrDraft,
+  LiveChannel,
+  LiveChannelConfig,
+  LiveInputKind,
+  LiveSession,
+  LiveSessionState,
+  LiveSessionSummary,
+  LiveTurn,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -1384,4 +1391,91 @@ export async function draftGitPrDescription(path?: string): Promise<GitPrDraft> 
   const invoke = tauriInvoke();
   if (invoke) return invoke<GitPrDraft>("git_draft_pr", { path: path ?? null });
   return postJson<GitPrDraft>("/api/git/draft-pr", { path: path ?? null });
+}
+
+// ---------------------------------------------------------------------------
+// Live Multimodal Mode (/live)
+// ---------------------------------------------------------------------------
+
+export async function listLiveSessions(): Promise<LiveSession[]> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<LiveSession[]>("live_list_sessions");
+  const res = await fetch(`${MOCK_BASE}/api/live/sessions`);
+  if (!res.ok) throw new Error(`/api/live/sessions failed: ${res.status}`);
+  return res.json();
+}
+
+export async function createLiveSession(
+  modelId: string,
+  channels?: LiveChannelConfig
+): Promise<LiveSession> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<LiveSession>("live_create_session", {
+      modelId,
+      channels: channels ?? null,
+    });
+  }
+  return postJson<LiveSession>("/api/live/sessions", {
+    model_id: modelId,
+    channels: channels ?? null,
+  });
+}
+
+export async function updateLiveSessionState(
+  id: string,
+  opts: {
+    state?: LiveSessionState;
+    toggleChannel?: LiveChannel;
+    channelEnabled?: boolean;
+    muteAll?: boolean;
+  }
+): Promise<LiveSession> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<LiveSession>("live_update_state", {
+      id,
+      state: opts.state ?? null,
+      toggleChannel: opts.toggleChannel ?? null,
+      channelEnabled: opts.channelEnabled ?? null,
+      muteAll: opts.muteAll ?? null,
+    });
+  }
+  return postJson<LiveSession>(`/api/live/sessions/${encodeURIComponent(id)}/state`, {
+    state: opts.state ?? null,
+    toggle_channel: opts.toggleChannel ?? null,
+    channel_enabled: opts.channelEnabled ?? null,
+    mute_all: opts.muteAll ?? null,
+  });
+}
+
+export async function submitLiveInput(
+  id: string,
+  input: { kind: LiveInputKind; label?: string; prompt: string }
+): Promise<{ session: LiveSession; turn: LiveTurn }> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<{ session: LiveSession; turn: LiveTurn }>("live_submit_input", {
+      id,
+      kind: input.kind,
+      label: input.label ?? null,
+      prompt: input.prompt,
+    });
+  }
+  return postJson<{ session: LiveSession; turn: LiveTurn }>(
+    `/api/live/sessions/${encodeURIComponent(id)}/input`,
+    {
+      kind: input.kind,
+      label: input.label ?? null,
+      prompt: input.prompt,
+    }
+  );
+}
+
+export async function fetchLiveSessionSummary(id: string): Promise<LiveSessionSummary> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<LiveSessionSummary>("live_session_summary", { id });
+  const res = await fetch(`${MOCK_BASE}/api/live/sessions/${encodeURIComponent(id)}/summary`);
+  if (!res.ok) throw new Error(`/api/live/sessions/${id}/summary failed: ${res.status}`);
+  return res.json();
 }

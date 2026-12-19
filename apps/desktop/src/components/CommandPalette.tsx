@@ -5,6 +5,7 @@ export interface PaletteAction {
   label: string;
   section: string;
   subtitle?: string;
+  shortcut?: string;
   searchText?: string;
   onRun: () => void;
 }
@@ -24,12 +25,14 @@ export function matchSnippet(text: string, query: string): string | null {
 interface CommandPaletteProps {
   open: boolean;
   actions: PaletteAction[];
+  modeLabel?: string;
   onClose: () => void;
 }
 
 export const CommandPalette: React.FC<CommandPaletteProps> = ({
   open,
   actions,
+  modeLabel = "Standard",
   onClose,
 }) => {
   const [query, setQuery] = useState("");
@@ -50,12 +53,11 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         (a) =>
           a.label.toLowerCase().includes(q) ||
           a.section.toLowerCase().includes(q) ||
+          (a.shortcut && a.shortcut.toLowerCase().includes(q)) ||
           (a.subtitle && a.subtitle.toLowerCase().includes(q)) ||
           (a.searchText && a.searchText.toLowerCase().includes(q))
       )
       .map((a) => {
-        // When a chat matched only through older message text, preview the matching
-        // passage instead of the latest message so the hit is recognizable.
         if (
           a.searchText &&
           !a.label.toLowerCase().includes(q) &&
@@ -148,10 +150,23 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                   <span className="palette-subtitle">{action.subtitle}</span>
                 )}
               </div>
-              <span className="palette-section">{action.section}</span>
+              <div className="palette-item-meta">
+                {action.shortcut && (
+                  <kbd className="palette-kbd" data-testid="palette-shortcut">
+                    {action.shortcut}
+                  </kbd>
+                )}
+                <span className="palette-section">{action.section}</span>
+              </div>
             </button>
           ))}
           {filtered.length === 0 && <div className="empty-note">No matching chats or commands.</div>}
+        </div>
+        <div className="palette-footer" data-testid="palette-footer">
+          <span className="palette-mode-badge" data-testid="palette-mode-badge">
+            Mode: {modeLabel}
+          </span>
+          <span className="palette-hints">↑↓ Navigate · ↵ Run · Esc Close</span>
         </div>
       </div>
     </div>

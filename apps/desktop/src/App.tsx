@@ -16,6 +16,7 @@ import { HooksDrawer } from "./components/HooksDrawer";
 import { RagDrawer } from "./components/RagDrawer";
 import { ResearchDrawer } from "./components/ResearchDrawer";
 import { GitWorkflowDrawer } from "./components/GitWorkflowDrawer";
+import { LiveMultimodalDrawer } from "./components/LiveMultimodalDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -464,6 +465,7 @@ export function App() {
   const [dictationStyle, setDictationStyle] = useState<DictationStyle>(persisted.dictationStyle ?? "Polished");
   const [dictationCommandInstruction, setDictationCommandInstruction] = useState("");
   const [liveSessionActive, setLiveSessionActive] = useState(false);
+  const [liveDrawerOpen, setLiveDrawerOpen] = useState(false);
   const dictationTimersRef = useRef<number[]>([]);
   // Monotonic run id: bumped on every new dictation run and on cancel, so an
   // in-flight async cleanup pass can detect cancellation and bail out.
@@ -1175,18 +1177,9 @@ export function App() {
   }, [slots.sttModel, dictationState, dictationStyle, cancelDictation]);
 
   const handleTriggerLiveMode = useCallback(() => {
-    if (!slots.multimodalModel) {
-      setGatingNotice({
-        feature: "Live Multimodal Mode",
-        message:
-          "Live audio/video mode requires an active Multimodal model. Download and activate one in Settings → Models.",
-        targetSlot: "multimodal",
-      });
-      return;
-    }
     setGatingNotice(null);
-    setLiveSessionActive((prev) => !prev);
-  }, [slots.multimodalModel]);
+    setLiveDrawerOpen(true);
+  }, []);
 
   // Scheduled Routines handlers
   const handleCreateRoutine = async (input: {
@@ -1526,6 +1519,10 @@ export function App() {
       }
       if (cmd === "/git") {
         setGitDrawerOpen(true);
+        return;
+      }
+      if (cmd === "/live") {
+        setLiveDrawerOpen(true);
         return;
       }
       if (cmd === "/research") {
@@ -2086,33 +2083,34 @@ export function App() {
 
   const paletteActions: PaletteAction[] = useMemo(
     () => [
-      { id: "new", label: "New chat", section: "Chat", onRun: handleNewChat },
-      { id: "scheduled", label: "Open Scheduled Routines", section: "Workspace", onRun: () => setActiveView("scheduled") },
+      { id: "new", label: "New chat", section: "Chat", shortcut: "Ctrl+K", onRun: handleNewChat },
+      { id: "live-multimodal", label: "Live Multimodal Mode (/live)", section: "Workspace", shortcut: "/live", onRun: () => setLiveDrawerOpen(true) },
+      { id: "scheduled", label: "Open Scheduled Routines", section: "Workspace", shortcut: "/scheduled", onRun: () => setActiveView("scheduled") },
       { id: "artifacts", label: "Open Artifacts Gallery", section: "Workspace", onRun: () => setActiveView("artifacts") },
       { id: "projects", label: "Open Projects", section: "Workspace", onRun: () => setActiveView("projects") },
-      { id: "settings-models", label: "Models & Recommender", section: "Settings", onRun: () => openSettings("models") },
-      { id: "settings-appearance", label: "Appearance (Dark / Light)", section: "Settings", onRun: () => openSettings("appearance") },
-      { id: "settings-rules", label: "SUPERFORGE.md Rules", section: "Settings", onRun: () => openSettings("rules") },
-      { id: "settings-mcp", label: "MCP Plugins", section: "Settings", onRun: () => openSettings("mcp") },
-      { id: "branch", label: "Fork current chat branch", section: "Chat", onRun: () => { handleBranchSession(); } },
-      { id: "queue-pause", label: promptQueue.paused ? "Resume Prompt Queue" : "Pause Prompt Queue", section: "Chat", onRun: () => { void handleToggleQueuePaused(); } },
-      { id: "queue-clear", label: "Clear Prompt Queue", section: "Chat", onRun: () => { void handleClearQueue(); } },
-      { id: "checkpoint", label: "Save rewind checkpoint", section: "Chat", onRun: () => { handleCreateCheckpoint(); } },
-      { id: "rewind", label: "Open Rewind Timeline", section: "Chat", onRun: () => setRewindOpen(true) },
+      { id: "settings-models", label: "Models & Recommender", section: "Settings", shortcut: "Settings", onRun: () => openSettings("models") },
+      { id: "settings-appearance", label: "Appearance (Dark / Light)", section: "Settings", shortcut: "Settings", onRun: () => openSettings("appearance") },
+      { id: "settings-rules", label: "SUPERFORGE.md Rules", section: "Settings", shortcut: "Settings", onRun: () => openSettings("rules") },
+      { id: "settings-mcp", label: "MCP Plugins", section: "Settings", shortcut: "Settings", onRun: () => openSettings("mcp") },
+      { id: "branch", label: "Fork current chat branch", section: "Chat", shortcut: "/branch", onRun: () => { handleBranchSession(); } },
+      { id: "queue-pause", label: promptQueue.paused ? "Resume Prompt Queue" : "Pause Prompt Queue", section: "Chat", shortcut: "/queue", onRun: () => { void handleToggleQueuePaused(); } },
+      { id: "queue-clear", label: "Clear Prompt Queue", section: "Chat", shortcut: "/queue", onRun: () => { void handleClearQueue(); } },
+      { id: "checkpoint", label: "Save rewind checkpoint", section: "Chat", shortcut: "/checkpoint", onRun: () => { handleCreateCheckpoint(); } },
+      { id: "rewind", label: "Open Rewind Timeline", section: "Chat", shortcut: "/rewind", onRun: () => setRewindOpen(true) },
       { id: "subagents", label: "Dispatch Parallel Sub-Agents", section: "Chat", onRun: () => setSubAgentsOpen(true) },
-      { id: "compare", label: "Compare models side-by-side (/compare)", section: "Chat", onRun: () => openCompare() },
-      { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", onRun: () => setPlanMode((v) => !v) },
-      { id: "compact", label: "Compact context (/compact)", section: "Chat", onRun: () => openContextDrawer() },
-      { id: "usage-ledger", label: "Open Usage & Cost Ledger (/usage)", section: "Chat", onRun: () => setUsageDrawerOpen(true) },
-      { id: "transcript-find", label: "Find in chats (/find)", section: "Chat", onRun: () => openTranscriptDrawer("find") },
-      { id: "transcript-export", label: "Export chat transcript (/export)", section: "Chat", onRun: () => openTranscriptDrawer("export") },
-      { id: "agent-memory", label: "Open Agent Memory Manager (/memory)", section: "Chat", onRun: () => setMemoryDrawerOpen(true) },
-      { id: "cross-model-review", label: "Cross-Model Second-Opinion Review (/critique)", section: "Chat", onRun: () => openReviewDrawer() },
-      { id: "lifecycle-hooks", label: "Open Lifecycle Hooks & Guardrails (/hooks)", section: "Chat", onRun: () => setHooksDrawerOpen(true) },
-    { id: "rag-studio", label: "Open Local Knowledge Base & Cited RAG (/rag)", section: "Chat", onRun: () => { setRagInitialQuery(""); setRagDrawerOpen(true); } },
-    { id: "deep-research", label: "Deep Research Studio (/research)", section: "Chat", onRun: () => { setResearchInitialTopic(""); setResearchDrawerOpen(true); } },
-      { id: "git-pr-workbench", label: "Git & PR Workbench (/git)", section: "Workspace", onRun: () => setGitDrawerOpen(true) },
-      { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
+      { id: "compare", label: "Compare models side-by-side (/compare)", section: "Chat", shortcut: "/compare", onRun: () => openCompare() },
+      { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", shortcut: "/plan", onRun: () => setPlanMode((v) => !v) },
+      { id: "compact", label: "Compact context (/compact)", section: "Chat", shortcut: "/compact", onRun: () => openContextDrawer() },
+      { id: "usage-ledger", label: "Open Usage & Cost Ledger (/usage)", section: "Chat", shortcut: "/usage", onRun: () => setUsageDrawerOpen(true) },
+      { id: "transcript-find", label: "Find in chats (/find)", section: "Chat", shortcut: "/find", onRun: () => openTranscriptDrawer("find") },
+      { id: "transcript-export", label: "Export chat transcript (/export)", section: "Chat", shortcut: "/export", onRun: () => openTranscriptDrawer("export") },
+      { id: "agent-memory", label: "Open Agent Memory Manager (/memory)", section: "Chat", shortcut: "/memory", onRun: () => setMemoryDrawerOpen(true) },
+      { id: "cross-model-review", label: "Cross-Model Second-Opinion Review (/critique)", section: "Chat", shortcut: "/critique", onRun: () => openReviewDrawer() },
+      { id: "lifecycle-hooks", label: "Open Lifecycle Hooks & Guardrails (/hooks)", section: "Chat", shortcut: "/hooks", onRun: () => setHooksDrawerOpen(true) },
+      { id: "rag-studio", label: "Open Local Knowledge Base & Cited RAG (/rag)", section: "Chat", shortcut: "/rag", onRun: () => { setRagInitialQuery(""); setRagDrawerOpen(true); } },
+      { id: "deep-research", label: "Deep Research Studio (/research)", section: "Chat", shortcut: "/research", onRun: () => { setResearchInitialTopic(""); setResearchDrawerOpen(true); } },
+      { id: "git-pr-workbench", label: "Git & PR Workbench (/git)", section: "Workspace", shortcut: "/git", onRun: () => setGitDrawerOpen(true) },
+      { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", shortcut: "/run", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
         const preview = lastMsg
@@ -2300,9 +2298,9 @@ export function App() {
               <button
                 type="button"
                 className="ghost-btn"
-                onClick={() => setLiveSessionActive(false)}
+                onClick={() => setLiveDrawerOpen(true)}
               >
-                End Live
+                Open Live Workbench
               </button>
             </div>
           )}
@@ -3044,7 +3042,41 @@ export function App() {
       <CommandPalette
         open={paletteOpen}
         actions={paletteActions}
+        modeLabel={
+          planMode
+            ? "Plan Mode (Read-Only)"
+            : slots.defaultChatMode === "auto_delegate"
+            ? "Auto-Delegate"
+            : "Standard"
+        }
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <LiveMultimodalDrawer
+        open={liveDrawerOpen}
+        modelSlots={slots}
+        onClose={() => setLiveDrawerOpen(false)}
+        onOpenModelSetup={() => { setRecSlot("multimodal"); openSettings("models"); }}
+        onSessionActiveChange={setLiveSessionActive}
+        onSendSummaryToChat={(markdown) => {
+          setInput((prev) => (prev ? `${prev}\n\n${markdown}` : markdown));
+          setActiveView("chat");
+        }}
+        onOpenInCanvas={(title, markdown) => {
+          setActiveArtifact({ title, code: markdown });
+          setArtifacts((prev) => [
+            {
+              id: nextUid("art"),
+              title,
+              language: "markdown",
+              code: markdown,
+              source: "chat",
+              updatedAt: "Just now",
+              accent: "blue",
+            },
+            ...prev,
+          ]);
+        }}
       />
 
       <SubAgentsDrawer
