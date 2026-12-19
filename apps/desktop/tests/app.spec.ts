@@ -55,7 +55,7 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
 
     // Attach @file context chip via + button
     await page.getByTestId("attach-context-btn").click();
-    await page.getByTestId("attach-popover").getByRole("button").first().click();
+    await page.getByTestId("attach-popover").getByTestId("attach-option").first().click();
     await expect(page.getByTestId("attached-chips")).toBeVisible();
 
     // Clicking a Recent Artifact card opens it directly into Artifact Canvas
@@ -2107,5 +2107,104 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("rag-doc-row-zero-copy-ipc-runbook")).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(drawer).toHaveCount(0);
+  });
+  test("Bugfix regression: dictation Pass A keeps lexical 'period'/'comma'/'new line' and sentence-initial 'like' while still applying spoken commands", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-tab-dictation").click();
+    await expect(page.getByTestId("settings-panel-dictation")).toBeVisible();
+
+    const input = page.getByTestId("dictation-test-input");
+    const output = page.getByTestId("dictation-test-output");
+
+    await input.fill("the grace period ends Friday");
+    await page.getByTestId("dictation-test-run").click();
+    await expect(output).toHaveText("the grace period ends Friday");
+
+    await input.fill("the trial period is over period");
+    await page.getByTestId("dictation-test-run").click();
+    await expect(output).toHaveText("the trial period is over.");
+
+    await input.fill("start a new line of products");
+    await page.getByTestId("dictation-test-run").click();
+    await expect(output).toHaveText("start a new line of products");
+
+    await input.fill("like the previous version, keep it");
+    await page.getByTestId("dictation-test-run").click();
+    await expect(output).toHaveText("like the previous version, keep it");
+
+    await input.fill("meet at 3 period new line thanks comma bye");
+    await page.getByTestId("dictation-test-run").click();
+    await expect(output).toHaveText("meet at 3.\nthanks, bye");
+  });
+
+  test("Workspace @ Context Picker: typing @ opens fuzzy picker with token estimates, attaches files, and inlines budgeted contents", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const input = page.getByTestId("prompt-input");
+    await input.click();
+    await input.pressSequentially("Summarize @rout");
+
+    const popover = page.getByTestId("mention-popover");
+    await expect(popover).toBeVisible();
+    const first = popover.getByTestId("mention-option").first();
+    await expect(first).toContainText("@crates/sf-core/src/routines.rs");
+    await expect(first).toContainText("tok");
+
+    await input.press("Enter");
+    await expect(popover).toHaveCount(0);
+    await expect(input).toHaveValue("Summarize @crates/sf-core/src/routines.rs ");
+    await expect(page.getByTestId("attached-chips")).toContainText("@crates/sf-core/src/routines.rs");
+
+    await page.getByTestId("send-btn").click();
+    const messages = page.getByTestId("messages-list");
+    await expect(messages).toContainText("<workspace_context");
+    await expect(messages).toContainText("RoutineRegistry");
+
+    const receipt = page.getByTestId("context-receipt");
+    await expect(receipt).toBeVisible();
+    await expect(receipt).toContainText("@crates/sf-core/src/routines.rs · included");
+  });
+
+  test("Workspace @ Context Picker tweak: + attach menu filters files, switches to path-only mode, and reports budget truncation", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByTestId("attach-context-btn").click();
+    const menu = page.getByTestId("attach-popover");
+    await expect(menu).toBeVisible();
+
+    await page.getByTestId("attach-filter").fill("architecture");
+    await expect(menu.getByTestId("attach-option")).toHaveCount(1);
+    await expect(menu.getByTestId("attach-option").first()).toContainText("docs/architecture.md");
+    await menu.getByTestId("attach-option").first().click();
+    await expect(page.getByTestId("attached-chips")).toContainText("@docs/architecture.md");
+
+    // Small budget forces a reported truncation instead of a silent drop
+    await page.getByTestId("attach-context-btn").click();
+    await page.getByTestId("attach-budget").selectOption("400");
+    await page.getByTestId("attach-context-btn").click();
+
+    const input = page.getByTestId("prompt-input");
+    await input.fill("Explain the architecture");
+    await page.getByTestId("send-btn").click();
+    const receipt = page.getByTestId("context-receipt");
+    await expect(receipt).toContainText("truncated");
+    await expect(page.getByTestId("messages-list")).toContainText("truncated: ~");
+
+    // Path-only mode attaches the path without inlining file contents
+    await page.getByTestId("attach-context-btn").click();
+    await page.getByTestId("attach-mode-path").click();
+    await expect(page.getByTestId("attach-mode-path")).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("attach-filter").fill("SUPERFORGE");
+    await menu.getByTestId("attach-option").first().click();
+    await input.fill("What rules apply?");
+    await page.getByTestId("send-btn").click();
+    await expect(receipt).toContainText("path only");
+    await expect(receipt).toContainText("@SUPERFORGE.md · path only");
+    await expect(page.getByTestId("messages-list")).not.toContainText("Prefer small, focused changes");
   });
 });

@@ -65,6 +65,9 @@ import {
   RagContextBlock,
   RagDocument,
   RagExport,
+  WorkspaceFileSummary,
+  ContextAttachMode,
+  ResolvedContextBlock,
   RagQueryResult,
 } from "../types/domain";
 
@@ -1278,4 +1281,28 @@ export async function exportRagDocuments(format: "json" | "markdown"): Promise<R
   const res = await fetch(`${MOCK_BASE}/api/rag/export?format=${encodeURIComponent(format)}`);
   if (!res.ok) throw new Error(`Export RAG documents failed: ${res.status}`);
   return (await res.json()) as RagExport;
+}
+
+/** Searches the local workspace index for @-mention candidates (files and folders). */
+export async function searchWorkspaceFiles(
+  query: string,
+  limit = 12
+): Promise<WorkspaceFileSummary[]> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<WorkspaceFileSummary[]>("search_workspace_files", { query, limit });
+  const params = new URLSearchParams({ q: query, limit: String(limit) });
+  const res = await fetch(`${MOCK_BASE}/api/workspace/files?${params.toString()}`);
+  if (!res.ok) throw new Error(`Workspace file search failed: ${res.status}`);
+  return (await res.json()) as WorkspaceFileSummary[];
+}
+
+/** Resolves attached @-mentions into a token-budgeted context block. */
+export async function resolveWorkspaceContext(input: {
+  paths: string[];
+  mode: ContextAttachMode;
+  token_budget?: number;
+}): Promise<ResolvedContextBlock> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<ResolvedContextBlock>("resolve_workspace_context", { request: input });
+  return postJson<ResolvedContextBlock>("/api/workspace/context/resolve", input);
 }

@@ -863,3 +863,39 @@ export interface RagExport {
   doc_count: number;
   chunk_count: number;
 }
+
+export type WorkspaceEntryKind = "file" | "directory";
+
+export interface WorkspaceFileSummary {
+  path: string;
+  kind: WorkspaceEntryKind;
+  language: string;
+  line_count: number;
+  token_estimate: number;
+}
+
+export type ContextAttachMode = "inline" | "path_only";
+
+export type ResolvedContextStatus =
+  | "included"
+  | "truncated"
+  | "path_only"
+  | "omitted_budget"
+  | "not_found";
+
+export interface ResolvedContextItem {
+  path: string;
+  kind: WorkspaceEntryKind;
+  status: ResolvedContextStatus;
+  full_tokens: number;
+  included_tokens: number;
+}
+
+export interface ResolvedContextBlock {
+  markdown: string;
+  items: ResolvedContextItem[];
+  mode: ContextAttachMode;
+  token_budget: number;
+  total_tokens: number;
+  truncated: boolean;
+}

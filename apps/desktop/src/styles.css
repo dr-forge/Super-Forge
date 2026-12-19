@@ -5894,3 +5894,122 @@ button.token-pill.context-budget-pill:hover {
   gap: 8px;
   flex-shrink: 0;
 }
+
+/* Workspace @ context picker */
+.mention-popover {
+  max-height: 280px;
+  overflow-y: auto;
+}
+
+.mention-item {
+  justify-content: space-between;
+}
+
+.mention-item.active {
+  background: var(--bg-surface-hover);
+}
+
+.mention-meta {
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.attached-chip-tokens {
+  opacity: 0.7;
+  font-size: 10.5px;
+}
+
+.attach-popover-wide {
+  min-width: 340px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.attach-filter {
+  margin: 2px 4px 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+
+.attach-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px 6px;
+}
+
+.attach-mode-toggle {
+  display: inline-flex;
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  overflow: hidden;
+}
+
+.attach-mode-toggle button {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 11px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+
+.attach-mode-toggle button.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.attach-budget {
+  border: 1px solid var(--border-strong);
+  border-radius: 6px;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  font-size: 11px;
+  padding: 3px 4px;
+}
+
+.attach-option-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.attach-empty,
+.attach-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  padding: 4px 8px;
+}
+
+.context-receipt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px 0;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.context-receipt-item {
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.context-receipt-item.status-truncated,
+.context-receipt-item.status-omitted_budget,
+.context-receipt-item.status-not_found {
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+  color: var(--text-secondary);
+}

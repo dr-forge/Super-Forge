@@ -450,3 +450,28 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
 - **Bugfix**: Fixed MCP plugin toggle state failing to persist across reloads or sync with backend (`sf-mock-server` stateful `mcp_plugins` + `POST /api/mcp/plugins/{id}/toggle`, Tauri IPC `list_mcp_plugins`/`toggle_mcp_plugin`, and unified `handleToggleMcpPlugin` + `localStorage` persistence in `App.tsx`).
 - **Existing Feature Tweak**: Upgraded `PluginsView` with enabled/total counter, transport/status filter pills (`All`, `Enabled`, `Disabled`, `stdio`, `http`), live `Connected`/`Disabled` status badges, and capability/permission badges.
 - **New Feature**: Shipped **Local Knowledge Base & Cited RAG Studio (`/rag`)** end-to-end across `sf-core::rag` (deterministic sliding-window chunking, BM25 retrieval, `[doc-id#cN]` citations, project/global scoping, token-budgeted context builder with Temporary-chat suppression, JSON/Markdown export), `sf-mock-server`, Tauri v2 IPC, and Desktop UI (`RagDrawer`, `/rag` slash command, Command Palette, chat header pill, and automatic grounded RAG injection).
+
+---
+
+## 22. Hourly Pass Research Updates — Dec 19, 2026 — 9:00 AM PST
+
+### Verified User Feedback & Industry Signals (Fetched & Verified Dec 19, 2026)
+
+1. **@-Mentions Are Loved for Pointing at Context, but Eager Whole-File Attachment Burns Tokens (wmedia.es & Flavio Copes)**
+   - [wmedia.es — Claude Code @ file mentions eat tokens: send the path, not the file (Oct 24, 2026; updated Nov 20, 2026)](https://wmedia.es/en/tips/claude-code-disable-file-mentions-path-not-file): every @ in Claude Code "attaches the whole file before Claude starts". In the author's measurement, asking about one function in a 22 KB file cost 16,418 new tokens by default versus 5,637 when only the path was sent. Files above the 25,000-token Read limit attach "nothing" and say "nothing", a silent drop.
+   - [Flavio Copes — What are @ mentions in coding agents? (Dec 11, 2026)](https://flaviocopes.com/ai-glossary/at-mentions/): typing @ "opens a fuzzy picker over your workspace"; eager loading "spends context window tokens upfront", while path-only loading "keeps the prompt light". The comparison table lists @ support in Claude Code, Codex CLI (/mention), Grok Build, and Antigravity (@rules:, @conversation:).
+   - **Takeaway for Super Forge**: keep the @ picker users like, but show per-file token estimates, enforce an explicit per-turn token budget, report truncation instead of dropping silently, and offer a path-only mode.
+
+2. **Dictation Punctuation Commands Collide with Ordinary Words (Apple Dictation feedback)**
+   - [Ask Different — How do I get my iPhone to type the word "Period" instead of the punctuation while dictating?](https://apple.stackexchange.com/questions/344807/how-do-i-get-my-iphone-to-type-the-word-period-instead-of-the-punctuation-whil): an accounting user reports that "however I say 'period', it always puts the full-stop punctuation"; an answer notes dictation "seems highly skewed to always prefer punctuation" and gives "That movie was a very nice period piece." as an example.
+   - [DictaFlow — Apple Dictation Still Can't Handle Punctuation and Formatting in 2026 (June 6, 2026)](https://dictaflow.io/blog/apple-dictation-punctuation-formatting-2026.html): users rely on spoken commands such as "period", "comma", "new line", and "new paragraph" for formatting, so those commands must stay reliable.
+   - **Takeaway for Super Forge**: Pass A must distinguish lexical uses ("grace period", "a new line of products") from real spoken commands.
+
+3. **Usage Limits Remain the Main Cowork Frustration (go9x Cowork review, Dec 11, 2026)**
+   - [go9x — Claude Cowork Review: An Honest Take (2026)](https://go9x.com/blog/claude-cowork-review): praises Cowork because "it reads your files, works across your connected apps, and finishes multi-step tasks", while "Usage limits are the main frustration" and "long, bloated conversations burn it quicker still".
+   - **Takeaway for Super Forge**: local-first context controls that keep attached context lean directly address token/usage anxiety.
+
+### Shipped in This Pass (Dec 19, 2026 — 9:00 AM PST)
+- **Bugfix**: `sf-dictation` Pass A replaced every standalone "period", "comma", "question mark", "exclamation point", "new line", and "new paragraph" with punctuation, corrupting ordinary phrases ("the grace period ends Friday" became "the grace. ends Friday"). It also dropped a meaningful sentence-initial "like" ("like the previous version" became "the previous version"). Spoken phrases are now classified by neighbouring words before replacement, and bare sentence-initial "like" is preserved while comma-delimited filler "like," is still stripped.
+- **Existing Feature Tweak**: the composer's "+" attach menu now searches the workspace index (files and folders), shows a token estimate per entry, and adds an Inline contents / Path only mode toggle plus a 400 / 1,200 / 4,000 token budget selector; attached chips show token estimates.
+- **New Feature**: **Workspace @ Context Picker with Token Budgets**, wired end-to-end across `sf-core::workspace_context`, `sf-mock-server`, Tauri v2 IPC, and the composer.

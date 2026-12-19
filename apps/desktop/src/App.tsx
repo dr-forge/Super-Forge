@@ -27,6 +27,7 @@ import {
   cleanupDictationPassA,
   fetchMemoryContext,
   fetchRagContext,
+  resolveWorkspaceContext,
   toggleMcpPlugin,
   createRoutine,
   deleteRoutine,
@@ -98,6 +99,8 @@ import {
   ChatCheckpoint,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   AutoCompactThreshold,
+  ContextAttachMode,
+  ResolvedContextBlock,
   CompactionResult,
   ContextBudget,
   effectiveMaxOutputTokens,
@@ -368,6 +371,9 @@ export function App() {
 
   const [input, setInput] = useState("");
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  const [contextMode, setContextMode] = useState<ContextAttachMode>("inline");
+  const [attachBudget, setAttachBudget] = useState<number>(1200);
+  const [lastContextBlock, setLastContextBlock] = useState<ResolvedContextBlock | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null);
   const [promptQueue, setPromptQueue] = useState<PromptQueueSnapshot>({
@@ -1542,10 +1548,30 @@ export function App() {
     }
 
     const filesForTurn = overrideAttachedFiles ?? attachedFiles;
+    // Merge chip attachments with inline "@path" mentions typed in the prompt, then resolve the
+    // actual file/folder contents under the chosen token budget (path-only mode attaches paths).
+    const inlineMentions = Array.from(
+      effectiveRawPrompt.matchAll(/(^|\s)@([A-Za-z0-9_][A-Za-z0-9_./-]*)/g)
+    ).map((m) => m[2].replace(/[./]+$/, ""));
+    const contextPaths = [...filesForTurn];
+    for (const m of inlineMentions) {
+      if (m && !contextPaths.includes(m)) contextPaths.push(m);
+    }
+    let resolvedContext: ResolvedContextBlock | null = null;
+    if (contextPaths.length > 0) {
+      resolvedContext = await resolveWorkspaceContext({
+        paths: contextPaths,
+        mode: contextMode,
+        token_budget: attachBudget,
+      }).catch(() => null);
+    }
+    setLastContextBlock(resolvedContext && resolvedContext.items.length > 0 ? resolvedContext : null);
     const contextPrefix =
-      filesForTurn.length > 0
-        ? `[Context: ${filesForTurn.map((f) => `@${f}`).join(", ")}]\n`
-        : "";
+      resolvedContext && resolvedContext.markdown.trim()
+        ? `${resolvedContext.markdown.trim()}\n\n`
+        : contextPaths.length > 0
+          ? `$[Context: ${contextPaths.map((f) => `@${f}`).join(", ")}$]\n`
+          : "";
     const prompt = `${contextPrefix}${effectiveRawPrompt}`;
     if (overrideAttachedFiles === undefined) {
       setAttachedFiles([]);
@@ -2348,6 +2374,11 @@ export function App() {
                 activeProjectId={activeProjectId}
                 onChangeProject={handleChangeProject}
                 attachedFiles={attachedFiles}
+                contextMode={contextMode}
+                onChangeContextMode={setContextMode}
+                contextBudget={attachBudget}
+                contextReceipt={lastContextBlock}
+                onChangeContextBudget={setAttachBudget}
                 onAttachFile={(f) =>
                   setAttachedFiles((prev) => (prev.includes(f) ? prev : [...prev, f]))
                 }
@@ -2887,6 +2918,11 @@ export function App() {
                   activeProjectId={activeProjectId}
                   onChangeProject={handleChangeProject}
                   attachedFiles={attachedFiles}
+                  contextMode={contextMode}
+                  onChangeContextMode={setContextMode}
+                  contextBudget={attachBudget}
+                contextReceipt={lastContextBlock}
+                  onChangeContextBudget={setAttachBudget}
                   onAttachFile={(f) =>
                     setAttachedFiles((prev) => (prev.includes(f) ? prev : [...prev, f]))
                   }

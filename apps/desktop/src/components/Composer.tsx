@@ -1,4 +1,4 @@
-import { KeyboardEvent, useEffect, useState } from "react";
+import { KeyboardEvent, useEffect, useMemo, useState } from "react";
 import {
   DictationState,
   ModelRef,
@@ -6,7 +6,11 @@ import {
   PromptQueueSnapshot,
   ReasoningEffortSetting,
   SkillDefinition,
+  ContextAttachMode,
+  ResolvedContextBlock,
+  WorkspaceFileSummary,
 } from "../types/domain";
+import { searchWorkspaceFiles } from "../lib/api";
 
 export interface SlashCommandItem {
   command: string;
@@ -38,12 +42,6 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/settings", description: "Open Settings" },
 ];
 
-const QUICK_CONTEXT_FILES = [
-  "crates/sf-core/src/routines.rs",
-  "crates/sf-decision/src/engine.rs",
-  "apps/desktop/src/App.tsx",
-  "SUPERFORGE.md",
-];
 
 interface ComposerProps {
   value: string;
@@ -68,6 +66,11 @@ interface ComposerProps {
   attachedFiles: string[];
   onAttachFile: (path: string) => void;
   onRemoveAttachedFile: (path: string) => void;
+  contextMode: ContextAttachMode;
+  onChangeContextMode: (mode: ContextAttachMode) => void;
+  contextBudget: number;
+  onChangeContextBudget: (budget: number) => void;
+  contextReceipt?: ResolvedContextBlock | null;
   dictationState: DictationState;
   onTriggerDictation: () => void;
   liveSessionActive: boolean;
@@ -107,6 +110,11 @@ export function Composer({
   attachedFiles,
   onAttachFile,
   onRemoveAttachedFile,
+  contextMode,
+  onChangeContextMode,
+  contextBudget,
+  onChangeContextBudget,
+  contextReceipt = null,
   dictationState,
   onTriggerDictation,
   liveSessionActive,
@@ -143,6 +151,56 @@ export function Composer({
     ? allSlashItems.filter((c) => c.command.startsWith(value.toLowerCase()))
     : [];
   const slashOpen = slashCandidate && !slashDismissed && filteredCommands.length > 0;
+
+  const [mentionDismissed, setMentionDismissed] = useState(false);
+  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
+  const [workspaceEntries, setWorkspaceEntries] = useState<WorkspaceFileSummary[]>([]);
+  const [attachFilter, setAttachFilter] = useState("");
+
+  // Active "@query" mention at the end of the composer text (e.g. "explain @rout").
+  const mentionMatch = useMemo(() => {
+    const m = /(^|\s)@([^\s@]*)$/.exec(value);
+    if (!m) return null;
+    return { start: value.length - m[2].length - 1, query: m[2] };
+  }, [value]);
+  const mentionQuery = mentionMatch?.query ?? null;
+
+  useEffect(() => {
+    setMentionDismissed(false);
+    setMentionActiveIdx(0);
+  }, [mentionQuery]);
+
+  const pickerQuery = mentionQuery !== null ? mentionQuery : attachMenuOpen ? attachFilter : null;
+  useEffect(() => {
+    if (pickerQuery === null) return;
+    let cancelled = false;
+    searchWorkspaceFiles(pickerQuery, 12)
+      .then((rows) => {
+        if (!cancelled) setWorkspaceEntries(rows);
+      })
+      .catch(() => {
+        if (!cancelled) setWorkspaceEntries([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pickerQuery]);
+
+  const mentionOpen =
+    mentionMatch !== null && !mentionDismissed && !slashOpen && workspaceEntries.length > 0;
+
+  const tokensByPath = useMemo(() => {
+    const map = new Map<string, WorkspaceFileSummary>();
+    for (const e of workspaceEntries) map.set(e.path, e);
+    return map;
+  }, [workspaceEntries]);
+
+  const chooseMention = (path: string) => {
+    if (!mentionMatch) return;
+    onChange(value.slice(0, mentionMatch.start) + "@" + path + " ");
+    onAttachFile(path);
+    setMentionDismissed(true);
+  };
 
   useEffect(() => {
     setSlashDismissed(false);
@@ -182,6 +240,29 @@ export function Composer({
         }
       }
     }
+    if (mentionOpen) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        setMentionActiveIdx((idx) => (idx + 1) % workspaceEntries.length);
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        setMentionActiveIdx((idx) => (idx - 1 + workspaceEntries.length) % workspaceEntries.length);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setMentionDismissed(true);
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey)) {
+        e.preventDefault();
+        const chosen = workspaceEntries[mentionActiveIdx] ?? workspaceEntries[0];
+        if (chosen) chooseMention(chosen.path);
+        return;
+      }
+    }
     if (e.key === "ArrowUp" && !value && queuedItems.length > 0 && onRecallLastQueued) {
       e.preventDefault();
       onRecallLastQueued();
@@ -201,6 +282,40 @@ export function Composer({
 
   return (
     <div className={"composer-wrap " + (centered ? "centered" : "")}>
+      {mentionOpen && (
+        <div
+          className="slash-popover mention-popover"
+          role="listbox"
+          aria-label="Workspace @ context picker"
+          data-testid="mention-popover"
+        >
+          <div className="attach-popover-title">
+            @ workspace context · {contextMode === "inline" ? "inline contents" : "path only"} · budget{" "}
+            {contextBudget.toLocaleString()} tokens
+          </div>
+          {workspaceEntries.map((entry, idx) => (
+            <button
+              key={entry.path}
+              type="button"
+              role="option"
+              aria-selected={idx === mentionActiveIdx}
+              className={"slash-item mention-item " + (idx === mentionActiveIdx ? "active" : "")}
+              data-testid="mention-option"
+              onMouseEnter={() => setMentionActiveIdx(idx)}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => chooseMention(entry.path)}
+            >
+              <span className="slash-cmd">
+                {entry.kind === "directory" ? "▸ " : ""}@{entry.path}
+                {entry.kind === "directory" ? "/" : ""}
+              </span>
+              <span className="mention-meta">
+                ~{entry.token_estimate} tok · {entry.line_count} lines
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
       {slashOpen && (
         <div className="slash-popover" role="listbox" aria-label="Slash commands" data-testid="slash-popover">
           {filteredCommands.map((item, idx) => (
@@ -371,11 +486,34 @@ export function Composer({
       )}
 
       <div className="composer-card">
+        {contextReceipt && contextReceipt.items.length > 0 && attachedFiles.length === 0 && (
+          <div className="context-receipt" data-testid="context-receipt">
+            <span className="context-receipt-title">
+              @ context sent · {contextReceipt.mode === "inline" ? "inline" : "path only"} · ~
+              {contextReceipt.total_tokens} / {contextReceipt.token_budget} tok
+            </span>
+            {contextReceipt.items.map((item) => (
+              <span
+                key={item.path}
+                className={"context-receipt-item status-" + item.status}
+                data-testid="context-receipt-item"
+              >
+                @{item.path} · {item.status.replace("_", " ")}
+                {item.status === "truncated"
+                  ? " (~" + item.included_tokens + "/" + item.full_tokens + " tok)"
+                  : ""}
+              </span>
+            ))}
+          </div>
+        )}
         {attachedFiles.length > 0 && (
           <div className="attached-chips" data-testid="attached-chips">
             {attachedFiles.map((file) => (
               <span key={file} className="attached-chip">
                 <span>@{file}</span>
+                {tokensByPath.get(file) && (
+                  <span className="attached-chip-tokens">~{tokensByPath.get(file)?.token_estimate} tok</span>
+                )}
                 <button
                   type="button"
                   onClick={() => onRemoveAttachedFile(file)}
@@ -413,21 +551,77 @@ export function Composer({
                 +
               </button>
               {attachMenuOpen && (
-                <div className="attach-popover" data-testid="attach-popover">
-                  <div className="attach-popover-title">Attach @file context</div>
-                  {QUICK_CONTEXT_FILES.map((file) => (
+                <div className="attach-popover attach-popover-wide" data-testid="attach-popover">
+                  <div className="attach-popover-title">Attach @ workspace context</div>
+                  <input
+                    type="text"
+                    className="attach-filter"
+                    placeholder="Filter files and folders…"
+                    aria-label="Filter workspace files"
+                    data-testid="attach-filter"
+                    value={attachFilter}
+                    onChange={(e) => setAttachFilter(e.target.value)}
+                  />
+                  <div className="attach-controls">
+                    <div className="attach-mode-toggle" role="group" aria-label="Context attach mode">
+                      <button
+                        type="button"
+                        className={contextMode === "inline" ? "active" : ""}
+                        aria-pressed={contextMode === "inline"}
+                        data-testid="attach-mode-inline"
+                        onClick={() => onChangeContextMode("inline")}
+                      >
+                        Inline contents
+                      </button>
+                      <button
+                        type="button"
+                        className={contextMode === "path_only" ? "active" : ""}
+                        aria-pressed={contextMode === "path_only"}
+                        data-testid="attach-mode-path"
+                        onClick={() => onChangeContextMode("path_only")}
+                      >
+                        Path only
+                      </button>
+                    </div>
+                    <select
+                      className="attach-budget"
+                      aria-label="Context token budget"
+                      data-testid="attach-budget"
+                      value={contextBudget}
+                      onChange={(e) => onChangeContextBudget(Number(e.target.value))}
+                    >
+                      {[400, 1200, 4000].map((b) => (
+                        <option key={b} value={b}>
+                          {b.toLocaleString()} tok budget
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  {workspaceEntries.length === 0 && (
+                    <div className="attach-empty" data-testid="attach-empty">
+                      No matching workspace files
+                    </div>
+                  )}
+                  {workspaceEntries.map((entry) => (
                     <button
-                      key={file}
+                      key={entry.path}
                       type="button"
-                      className="attach-option"
+                      className="attach-option attach-option-row"
+                      data-testid="attach-option"
                       onClick={() => {
-                        onAttachFile(file);
+                        onAttachFile(entry.path);
                         setAttachMenuOpen(false);
+                        setAttachFilter("");
                       }}
                     >
-                      @{file}
+                      <span>
+                        @{entry.path}
+                        {entry.kind === "directory" ? "/" : ""}
+                      </span>
+                      <span className="mention-meta">~{entry.token_estimate} tok</span>
                     </button>
                   ))}
+                  <div className="attach-hint">Tip: type @ in the composer to search files inline.</div>
                 </div>
               )}
             </div>

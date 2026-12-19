@@ -39,6 +39,8 @@ use sf_core::{
     UpdateHookInput,
     AddRagDocumentInput, RagContextBlock, RagContextRequest, RagDocument, RagError,
     RagExport, RagQueryRequest, RagQueryResult, RagStore,
+    ResolveContextRequest, ResolvedContextBlock, WorkspaceFileSummary,
+    WorkspaceIndex,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
@@ -64,6 +66,7 @@ pub struct MockServerState {
     pub hooks: Arc<Mutex<HookRegistry>>,
     pub mcp_plugins: Arc<Mutex<Vec<McpPlugin>>>,
     pub rag_store: Arc<Mutex<RagStore>>,
+    pub workspace_index: Arc<WorkspaceIndex>,
 }
 
 impl Default for MockServerState {
@@ -88,6 +91,7 @@ impl Default for MockServerState {
             hooks: Arc::new(Mutex::new(HookRegistry::with_defaults())),
             mcp_plugins: Arc::new(Mutex::new(default_mcp_plugins())),
             rag_store: Arc::new(Mutex::new(RagStore::with_defaults())),
+            workspace_index: Arc::new(WorkspaceIndex::with_defaults()),
         }
     }
 }
@@ -166,6 +170,8 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/rag/query", post(api_rag_query))
         .route("/api/rag/context", post(api_rag_context))
         .route("/api/rag/export", get(api_rag_export))
+        .route("/api/workspace/files", get(api_workspace_files))
+        .route("/api/workspace/context/resolve", post(api_workspace_context_resolve))
         .layer(cors)
         .with_state(state)
 }
@@ -1776,6 +1782,32 @@ struct RagToggleReq {
 struct RagExportQuery {
     #[serde(default)]
     format: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct WorkspaceFilesQuery {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn api_workspace_files(
+    State(state): State<MockServerState>,
+    Query(query): Query<WorkspaceFilesQuery>,
+) -> Json<Vec<WorkspaceFileSummary>> {
+    Json(
+        state
+            .workspace_index
+            .search(query.q.as_deref().unwrap_or(""), query.limit.unwrap_or(0)),
+    )
+}
+
+async fn api_workspace_context_resolve(
+    State(state): State<MockServerState>,
+    Json(req): Json<ResolveContextRequest>,
+) -> Json<ResolvedContextBlock> {
+    Json(state.workspace_index.resolve(&req))
 }
 
 fn rag_error_response(err: RagError) -> Response {
@@ -3531,5 +3563,52 @@ mod tests {
             .unwrap()
             .status();
         assert_eq!(del_status, StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn workspace_context_endpoints_search_and_resolve_with_budget() {
+        let base = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let hits: Vec<WorkspaceFileSummary> = client
+            .get(format!("{base}/api/workspace/files?q=rout"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(hits[0].path, "crates/sf-core/src/routines.rs");
+        assert!(hits[0].token_estimate > 0);
+
+        let block: ResolvedContextBlock = client
+            .post(format!("{base}/api/workspace/context/resolve"))
+            .json(&serde_json::json!({
+                "paths": ["@SUPERFORGE.md", "docs/architecture.md"],
+                "mode": "inline",
+                "token_budget": 150
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(block.items.len(), 2);
+        assert_eq!(block.token_budget, 150);
+        assert!(block.truncated);
+        assert!(block.markdown.contains("@SUPERFORGE.md"));
+
+        let path_only: ResolvedContextBlock = client
+            .post(format!("{base}/api/workspace/context/resolve"))
+            .json(&serde_json::json!({ "paths": ["README.md"], "mode": "path_only" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(path_only.items[0].status, sf_core::ResolvedContextStatus::PathOnly);
+        assert!(path_only.markdown.contains("path only"));
     }
 }
