@@ -23,6 +23,7 @@ pub const RESERVED_SLASH_COMMANDS: &[&str] = &[
     "/memory",
     "/critique",
     "/hooks",
+    "/rag",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

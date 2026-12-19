@@ -1989,4 +1989,123 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.getByTestId("hooks-export-btn").click();
     await expect(page.getByTestId("hooks-export-summary")).toContainText("hooks.json");
   });
+
+  test("MCP Plugins view supports status/transport filtering and persists toggled plugin state across reload", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await page.getByTestId("nav-plugins").click();
+    await expect(page.getByTestId("plugins-view")).toBeVisible();
+    await expect(page.getByTestId("plugins-enabled-count")).toContainText("enabled");
+
+    // Find the first plugin toggle and record its initial state
+    const firstRow = page.locator("[data-testid^=\"plugin-row-\"]").first();
+    await expect(firstRow).toBeVisible();
+    const rowTestId = (await firstRow.getAttribute("data-testid"))!;
+    const pluginId = rowTestId.replace("plugin-row-", "");
+    const toggleBtn = page.getByTestId(`plugin-toggle-${pluginId}`);
+    const statusBadge = page.getByTestId(`plugin-status-${pluginId}`);
+    const initialChecked = (await toggleBtn.getAttribute("aria-checked")) === "true";
+
+    // Toggle plugin and verify immediate status badge update
+    await toggleBtn.click();
+    await expect(toggleBtn).toHaveAttribute("aria-checked", initialChecked ? "false" : "true");
+    await expect(statusBadge).toHaveText(initialChecked ? "Disabled" : "Connected");
+
+    // Verify filter pills work
+    await page.getByTestId(initialChecked ? "plugins-filter-disabled" : "plugins-filter-enabled").click();
+    await expect(firstRow).toBeVisible();
+    await page.getByTestId("plugins-filter-all").click();
+
+    // Verify SettingsModal reflects the exact same toggled state
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-tab-mcp").click();
+    await expect(page.getByTestId(`mcp-toggle-${pluginId}`)).toHaveAttribute(
+      "aria-checked",
+      initialChecked ? "false" : "true"
+    );
+    await page.keyboard.press("Escape");
+
+    // Reload the page and verify toggled MCP plugin state persisted
+    await page.reload();
+    await page.getByTestId("nav-plugins").click();
+    await expect(page.getByTestId(`plugin-toggle-${pluginId}`)).toHaveAttribute(
+      "aria-checked",
+      initialChecked ? "false" : "true"
+    );
+    await expect(page.getByTestId(`plugin-status-${pluginId}`)).toHaveText(
+      initialChecked ? "Disabled" : "Connected"
+    );
+  });
+
+  test("Local Knowledge Base & Cited RAG Studio (/rag) indexes docs, retrieves BM25 citations, inserts into composer, and suppresses in Temporary chat", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Open /rag via Composer slash command
+    const input = page.getByTestId("prompt-input");
+    await input.fill("/rag");
+    await page.getByTestId("send-btn").click();
+    const drawer = page.getByTestId("rag-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId("rag-summary-badge")).toContainText("chunks");
+
+    // Index a new local document
+    await page.getByTestId("rag-doc-title").fill("Zero-Copy IPC Runbook");
+    await page.getByTestId("rag-doc-source").fill("docs/zero-copy-ipc.md");
+    await page.getByTestId("rag-doc-tags").fill("ipc, rust");
+    await page.getByTestId("rag-doc-content").fill(
+      "Super Forge uses deterministic ring buffers for zero-copy IPC frame transfers between Rust and WebView."
+    );
+    await page.getByTestId("rag-doc-submit").click();
+    await expect(page.getByTestId("rag-notice")).toContainText("Indexed");
+    await expect(page.getByTestId("rag-doc-row-zero-copy-ipc-runbook")).toBeVisible();
+
+    // Run live BM25 retrieval query and verify exact citation hit
+    await page.getByTestId("rag-query-input").fill("ring buffers zero-copy IPC");
+    await page.getByTestId("rag-query-run").click();
+    const hitCard = page.getByTestId("rag-hit-zero-copy-ipc-runbook");
+    await expect(hitCard).toBeVisible();
+    await expect(hitCard).toContainText("[zero-copy-ipc-runbook#c1]");
+
+    // Click Cite in chat and verify composer receives the citation
+    await page.getByTestId("rag-cite-btn-zero-copy-ipc-runbook").click();
+    await expect(drawer).toHaveCount(0);
+    await expect(input).toHaveValue(/\[zero-copy-ipc-runbook#c1\]/);
+
+    // Verify normal chat injects grounded RAG context into streaming /v1/chat/completions
+    const capturedStreamPayloads: { stream?: boolean; messages?: { role: string; content: string }[] }[] = [];
+    await page.route("**/v1/chat/completions", async (route) => {
+      const body = route.request().postDataJSON();
+      if (body?.stream) capturedStreamPayloads.push(body);
+      await route.continue();
+    });
+    await input.fill("Explain ring buffers zero-copy IPC");
+    await page.getByTestId("send-btn").click();
+    await expect.poll(() => capturedStreamPayloads.length).toBeGreaterThanOrEqual(1);
+    const normalSystemMsgs = (capturedStreamPayloads[0].messages ?? []).filter((m) => m.role === "system");
+    expect(normalSystemMsgs.some((m) => m.content.includes("[zero-copy-ipc-runbook#c1]"))).toBe(true);
+
+    // Verify Temporary (No-Memory) chat suppresses RAG injection
+    await page.getByTestId("new-chat-btn").click();
+    await page.getByTestId("home-temporary-chat-toggle").click();
+    await page.getByTestId("prompt-input").fill("Explain ring buffers zero-copy IPC");
+    await page.getByTestId("send-btn").click();
+    await expect.poll(() => capturedStreamPayloads.length).toBeGreaterThanOrEqual(2);
+    const tempSystemMsgs = (capturedStreamPayloads[1].messages ?? []).filter((m) => m.role === "system");
+    expect(tempSystemMsgs.some((m) => m.content.includes("[zero-copy-ipc-runbook#c1]"))).toBe(false);
+
+    // Re-open /rag, export markdown, and clean up test doc
+    await page.getByTestId("rag-header-pill").click();
+    await expect(drawer).toBeVisible();
+    const dlPromise = page.waitForEvent("download");
+    await page.getByTestId("rag-export-md").click();
+    const dl = await dlPromise;
+    expect(dl.suggestedFilename()).toBe("knowledge-base.md");
+    await page.getByTestId("rag-doc-delete-zero-copy-ipc-runbook").click();
+    await expect(page.getByTestId("rag-doc-row-zero-copy-ipc-runbook")).toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(drawer).toHaveCount(0);
+  });
 });

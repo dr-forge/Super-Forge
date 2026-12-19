@@ -6,6 +6,8 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sf_core::{
+    default_mcp_plugins, McpPlugin, AddRagDocumentInput, RagContextBlock, RagContextRequest,
+    RagDocument, RagExport, RagQueryRequest, RagQueryResult, RagStore,
     build_handoff_pack as core_build_handoff_pack, HandoffPackRequest, HandoffPackResult,
     CreateHookInput, HookAuditFinding, HookDefinition, HookEvaluationRequest, HookEvaluationResult,
     HookExport, HookRegistry, UpdateHookInput,
@@ -551,11 +553,93 @@ fn export_hooks_json(state: tauri::State<'_, Mutex<HookRegistry>>) -> HookExport
     state.lock().unwrap().export_json()
 }
 
+#[tauri::command]
+fn list_mcp_plugins(state: tauri::State<'_, Mutex<Vec<McpPlugin>>>) -> Vec<McpPlugin> {
+    state.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn toggle_mcp_plugin(
+    state: tauri::State<'_, Mutex<Vec<McpPlugin>>>,
+    id: String,
+    enabled: Option<bool>,
+) -> Result<McpPlugin, String> {
+    let mut guard = state.lock().unwrap();
+    let Some(plugin) = guard.iter_mut().find(|p| p.id == id) else {
+        return Err(format!("MCP plugin not found: {id}"));
+    };
+    plugin.enabled = enabled.unwrap_or(!plugin.enabled);
+    Ok(plugin.clone())
+}
+
+#[tauri::command]
+fn list_rag_documents(
+    state: tauri::State<'_, Mutex<RagStore>>,
+    project_id: Option<String>,
+) -> Vec<RagDocument> {
+    state.lock().unwrap().list_documents(project_id.as_deref())
+}
+
+#[tauri::command]
+fn add_rag_document(
+    state: tauri::State<'_, Mutex<RagStore>>,
+    input: AddRagDocumentInput,
+) -> Result<RagDocument, String> {
+    state.lock().unwrap().add_document(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_rag_document(
+    state: tauri::State<'_, Mutex<RagStore>>,
+    id: String,
+) -> Result<RagDocument, String> {
+    state.lock().unwrap().delete_document(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn toggle_rag_document(
+    state: tauri::State<'_, Mutex<RagStore>>,
+    id: String,
+    enabled: Option<bool>,
+) -> Result<RagDocument, String> {
+    state.lock().unwrap().toggle_document(&id, enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn query_rag_documents(
+    state: tauri::State<'_, Mutex<RagStore>>,
+    request: RagQueryRequest,
+) -> RagQueryResult {
+    state.lock().unwrap().query(&request)
+}
+
+#[tauri::command]
+fn build_rag_context(
+    state: tauri::State<'_, Mutex<RagStore>>,
+    request: RagContextRequest,
+) -> RagContextBlock {
+    state.lock().unwrap().build_context(&request)
+}
+
+#[tauri::command]
+fn export_rag_documents(
+    state: tauri::State<'_, Mutex<RagStore>>,
+    format: Option<String>,
+) -> RagExport {
+    let guard = state.lock().unwrap();
+    if format.as_deref() == Some("markdown") {
+        guard.export_markdown()
+    } else {
+        guard.export_json()
+    }
+}
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(PromptQueue::new()))
         .manage(Mutex::new(UsageLedger::new()))
         .manage(Mutex::new(HookRegistry::with_defaults()))
+        .manage(Mutex::new(default_mcp_plugins()))
+        .manage(Mutex::new(RagStore::with_defaults()))
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
             get_model_catalog,
@@ -605,7 +689,16 @@ fn main() {
             update_hook,
             delete_hook,
             evaluate_hooks,
-            export_hooks_json
+            export_hooks_json,
+            list_mcp_plugins,
+            toggle_mcp_plugin,
+            list_rag_documents,
+            add_rag_document,
+            delete_rag_document,
+            toggle_rag_document,
+            query_rag_documents,
+            build_rag_context,
+            export_rag_documents
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

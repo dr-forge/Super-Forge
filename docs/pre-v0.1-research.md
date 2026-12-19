@@ -423,3 +423,30 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
      - [OpenAI Developer Community — My Reflections as a Long-Term User of ChatGPT, Codex, and the Entire OpenAI Product Ecosystem (Dec 17, 2026)](https://community.openai.com/t/my-reflections-as-a-long-term-user-of-chatgpt-codex-and-the-entire-openai-product-ecosystem/1435232)
    - Verification: both fetched this pass via `webFetch`.
    - **Super Forge action (bugfix)**: Fixed a state-lifecycle bug in `App.tsx` where `/clear` left `compactionSnapshot` populated on the cleared chat, allowing deleted messages to be resurrected via `/compact`. Added a Playwright E2E regression test confirming `/clear` purges the snapshot.
+
+## 21. Hourly Pass Research Updates — Dec 19, 2026 — 8:00 AM PST
+
+### Verified User Feedback & Industry Signals (Fetched & Verified Dec 19, 2026)
+
+1. **Portus AI — *What are ChatGPT, Claude and Gemini users unhappy about?*** ([portus-ai.co.jp/en/reports/ai-user-voice](https://www.portus-ai.co.jp/en/reports/ai-user-voice), Dec 8–15, 2026 JST, ~49,000 public X posts, 6,449 classified complaints across ChatGPT, Codex, Claude, Claude Code, Gemini, and Antigravity):
+   - **Complaint rates**: Chat tools clustered at **8–10%** (ChatGPT, Claude, Gemini), while coding harnesses spiked much higher (**19%** for Codex, **27%** for Antigravity).
+   - **Top complaint by service**: **Answer Quality** was #1 for **ChatGPT (36%)**, **Gemini (30%)**, and **Claude Code (31%)**; **Usage Limits** was #1 for **Codex (33%)** and **Antigravity (34%)**; **Backlash against company policies** was #1 for **Claude (21%)**.
+   - **Bugs & UI friction**: Accounted for **13–16%** of all complaints across coding tools (**Codex 13%**, **Claude Code 15%**, **Antigravity 16%**). Account suspension (8%) and waiting for usage limits to reset (5%) were the top specific complaints across all services.
+   - **Takeaway for Super Forge**: Answer quality / ungrounded responses are the #1 user pain point across major chat and coding tools, reinforcing local-first cited retrieval without cloud usage limits or policy lock-in.
+
+2. **AI Tools Digest — *NotebookLM vs Perplexity Spaces vs Claude Projects*** ([aitoolsdigest.com/blog/notebooklm-vs-perplexity-spaces-vs-claude-projects-2026](https://www.aitoolsdigest.com/blog/notebooklm-vs-perplexity-spaces-vs-claude-projects-2026), Marcus Webb, published Oct 22, 2026, updated Dec 18, 2026):
+   - **Why users love NotebookLM (Gemini Notebook)**: Strict file-only grounding by default and **exact clickable passage citations** proving where every claim originated.
+   - **Where Claude Projects & Perplexity Spaces frustrate users**: Claude Projects blends uploaded files with model training data and frequently omits inline citations, while Perplexity Spaces leaks web results unless manually disabled. All three impose paid-tier caps ($19.99–$20/mo) and cloud file uploads.
+   - **Takeaway for Super Forge**: Ship **Local Knowledge Base & Cited RAG Studio (`/rag`)** with deterministic chunking, BM25 lexical retrieval, exact `[doc-id#cN]` clickable citations, per-document toggles, project/global scoping, automatic chat injection, and Temporary-chat suppression.
+
+3. **Anthropic Claude Desktop MCP Issue Tracker — `anthropics/claude-ai-mcp`** ([github.com/anthropics/claude-ai-mcp/issues?q=state%3Aopen%20label%3A%22bug%22](https://github.com/anthropics/claude-ai-mcp/issues?q=state%3Aopen%20label%3A%22bug%22), Dec 15–18, 2026):
+   - `#1440` (Dec 18, 2026): Claude Desktop Notion connector side-panel intermittently disappears and shows "Unavailable" while tools keep working (UI/backend plugin state desync).
+   - `#1438` (Dec 17, 2026): Code sessions restart local extensions and break MCP App UI messaging.
+   - `#1435` (Dec 16, 2026): Plugin-bundled local MCP server never connects in chat.
+   - `#1430` (Dec 15, 2026): Connector displays connected while reconnect reports "server not responding".
+   - **Takeaway for Super Forge**: Fixed MCP plugin toggle state desync/loss on reload (persisting overrides in `localStorage` + syncing to stateful backend `POST /api/mcp/plugins/{id}/toggle` and Tauri IPC `toggle_mcp_plugin`) and upgraded `PluginsView` with live enabled count, transport/status filters, and capability badges.
+
+### Shipped in This Pass (Dec 19, 2026 — 8:00 AM PST)
+- **Bugfix**: Fixed MCP plugin toggle state failing to persist across reloads or sync with backend (`sf-mock-server` stateful `mcp_plugins` + `POST /api/mcp/plugins/{id}/toggle`, Tauri IPC `list_mcp_plugins`/`toggle_mcp_plugin`, and unified `handleToggleMcpPlugin` + `localStorage` persistence in `App.tsx`).
+- **Existing Feature Tweak**: Upgraded `PluginsView` with enabled/total counter, transport/status filter pills (`All`, `Enabled`, `Disabled`, `stdio`, `http`), live `Connected`/`Disabled` status badges, and capability/permission badges.
+- **New Feature**: Shipped **Local Knowledge Base & Cited RAG Studio (`/rag`)** end-to-end across `sf-core::rag` (deterministic sliding-window chunking, BM25 retrieval, `[doc-id#cN]` citations, project/global scoping, token-budgeted context builder with Temporary-chat suppression, JSON/Markdown export), `sf-mock-server`, Tauri v2 IPC, and Desktop UI (`RagDrawer`, `/rag` slash command, Command Palette, chat header pill, and automatic grounded RAG injection).

@@ -61,6 +61,11 @@ import {
   HookEvent,
   HookEvaluationResult,
   HookExport,
+  AddRagDocumentPayload,
+  RagContextBlock,
+  RagDocument,
+  RagExport,
+  RagQueryResult,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -1176,4 +1181,101 @@ export async function exportHooksJson(): Promise<HookExport> {
   const res = await fetch(`${MOCK_BASE}/api/hooks/export`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as HookExport;
+}
+
+/** Toggles an MCP plugin's enabled state and syncs with the local backend. */
+export async function toggleMcpPlugin(
+  id: string,
+  enabled?: boolean
+): Promise<{ plugin: McpPluginItem; plugins?: McpPluginItem[] }> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    const plugin = await invoke<McpPluginItem>("toggle_mcp_plugin", { id, enabled: enabled ?? null });
+    return { plugin };
+  }
+  const res = await fetch(`${MOCK_BASE}/api/mcp/plugins/${encodeURIComponent(id)}/toggle`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(enabled === undefined ? {} : { enabled }),
+  });
+  if (!res.ok) throw new Error(`Toggle MCP plugin failed: ${res.status}`);
+  return (await res.json()) as { plugin: McpPluginItem; plugins?: McpPluginItem[] };
+}
+
+/** Local Knowledge Base & Cited RAG Studio (/rag) API helpers */
+export async function listRagDocuments(projectId?: string): Promise<RagDocument[]> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<RagDocument[]>("list_rag_documents", { projectId: projectId ?? null });
+  const qs = projectId ? `?project_id=${encodeURIComponent(projectId)}` : "";
+  const res = await fetch(`${MOCK_BASE}/api/rag/documents${qs}`);
+  if (!res.ok) throw new Error(`Failed to list RAG documents: ${res.status}`);
+  return (await res.json()) as RagDocument[];
+}
+
+export async function addRagDocument(input: AddRagDocumentPayload): Promise<RagDocument> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<RagDocument>("add_rag_document", { input });
+  const res = await fetch(`${MOCK_BASE}/api/rag/documents`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new Error(err.error ?? `HTTP ${res.status}`);
+  }
+  return (await res.json()) as RagDocument;
+}
+
+export async function deleteRagDocument(id: string): Promise<RagDocument> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<RagDocument>("delete_rag_document", { id });
+  const res = await fetch(`${MOCK_BASE}/api/rag/documents/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`Delete RAG document failed: ${res.status}`);
+  return (await res.json()) as RagDocument;
+}
+
+export async function toggleRagDocument(id: string, enabled?: boolean): Promise<RagDocument> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<RagDocument>("toggle_rag_document", { id, enabled: enabled ?? null });
+  const res = await fetch(`${MOCK_BASE}/api/rag/documents/${encodeURIComponent(id)}/toggle`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(enabled === undefined ? {} : { enabled }),
+  });
+  if (!res.ok) throw new Error(`Toggle RAG document failed: ${res.status}`);
+  return (await res.json()) as RagDocument;
+}
+
+export async function queryRagDocuments(input: {
+  query: string;
+  project_id?: string;
+  top_k?: number;
+  only_enabled?: boolean;
+}): Promise<RagQueryResult> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<RagQueryResult>("query_rag_documents", { request: input });
+  return postJson<RagQueryResult>("/api/rag/query", input);
+}
+
+export async function fetchRagContext(input: {
+  query: string;
+  project_id?: string;
+  max_tokens?: number;
+  top_k?: number;
+  temporary_chat?: boolean;
+}): Promise<RagContextBlock> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<RagContextBlock>("build_rag_context", { request: input });
+  return postJson<RagContextBlock>("/api/rag/context", input);
+}
+
+export async function exportRagDocuments(format: "json" | "markdown"): Promise<RagExport> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<RagExport>("export_rag_documents", { format });
+  const res = await fetch(`${MOCK_BASE}/api/rag/export?format=${encodeURIComponent(format)}`);
+  if (!res.ok) throw new Error(`Export RAG documents failed: ${res.status}`);
+  return (await res.json()) as RagExport;
 }

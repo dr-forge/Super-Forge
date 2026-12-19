@@ -34,6 +34,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/memory", description: "Open inspectable Agent Memory Manager & MEMORY.md export" },
   { command: "/critique", description: "Run Cross-Model Second-Opinion or Adversarial Review (/critique [focus])" },
   { command: "/hooks", description: "Open Deterministic Lifecycle Hooks & Fail-Closed Guardrail Studio" },
+  { command: "/rag", description: "Open Local Knowledge Base & Cited RAG Studio (/rag [query])" },
   { command: "/settings", description: "Open Settings" },
 ];
 
