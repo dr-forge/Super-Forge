@@ -1746,4 +1746,141 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.keyboard.press("Escape");
     await expect(drawer).toHaveCount(0);
   });
+
+  test("Deleting a background streaming chat immediately aborts its SSE stream and unlocks the active chat", async ({
+    page,
+  }) => {
+    let streamCount = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    await page.route("**/v1/chat/completions", async (route) => {
+      streamCount += 1;
+      if (streamCount === 1) {
+        await firstGate;
+        try {
+          await route.abort();
+        } catch {
+          // Already aborted by client
+        }
+        return;
+      }
+      await route.continue();
+    });
+
+    await page.goto("/");
+
+    // Create a second session (Chat B) first, then switch back to Chat A
+    await page.getByTestId("new-chat-btn").click();
+    const sidebarChats = page.locator(".chat-list-item");
+    await expect(sidebarChats).toHaveCount(2);
+    await sidebarChats.nth(1).locator(".chat-list-select").click();
+
+    // Start a held stream in Chat A
+    await page.getByTestId("prompt-input").fill("Slow background task");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("stop-stream-btn")).toBeVisible();
+
+    // Switch to Chat B in the sidebar while Chat A continues streaming in the background
+    await sidebarChats.nth(0).locator(".chat-list-select").click();
+    await expect(page.getByTestId("stop-stream-btn")).toBeVisible();
+
+    // Delete the background streaming Chat A from the sidebar
+    await sidebarChats.nth(1).locator('button[title="Delete chat"]').click();
+
+    // Stream should immediately abort and stop-stream-btn must disappear so Chat B is unlocked
+    await expect(page.getByTestId("stop-stream-btn")).toHaveCount(0);
+    await expect(page.getByTestId("send-btn")).toBeVisible();
+
+    // Verify Chat B can immediately send a normal prompt and get a live reply
+    await page.getByTestId("prompt-input").fill("Fresh reply after deleting streaming chat");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant").last()).toBeVisible({ timeout: 8000 });
+
+    releaseFirst();
+    await page.unroute("**/v1/chat/completions");
+  });
+
+  test("Parallel Sub-Agents drawer shows isolated worktree scopes and supports Copy Synthesis", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Start a chat so the active chat header (with Sub-Agents button) is visible
+    await page.getByTestId("prompt-input").fill("Prepare sub-agent workspace");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    await page.getByTestId("open-subagents-btn").click();
+    const drawer = page.getByTestId("subagents-drawer");
+    await expect(drawer).toBeVisible();
+
+    await page.getByTestId("subagents-goal-input").fill("Verify isolated worktrees");
+    await page.getByTestId("subagents-plan-btn").click();
+
+    // Verify planned tasks show isolated worktree scope badges
+    await expect(page.getByTestId("subagent-task-scope-0")).toContainText("worktree:");
+    await expect(page.getByTestId("subagent-task-scope-0")).toContainText("read-only snapshot");
+
+    // Dispatch parallel sub-agents and verify Copy Synthesis button
+    await page.getByTestId("subagents-run-btn").click();
+    await expect(page.getByTestId("subagents-report")).toBeVisible();
+    await expect(page.getByTestId("subagents-report")).toContainText("worktree:");
+
+    const copyBtn = page.getByTestId("subagents-copy-synthesis-btn");
+    await expect(copyBtn).toBeVisible();
+    await copyBtn.click();
+    await expect(copyBtn).toHaveText("Copied Synthesis");
+  });
+
+  test("Cross-Model Second-Opinion & Adversarial Review (/critique and Artifact 2nd Opinion) flags issues and inserts Markdown report", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Open via /critique slash command with a custom focus
+    await page.getByTestId("prompt-input").fill("/critique panic safety");
+    await page.getByTestId("send-btn").click();
+    const drawer = page.getByTestId("cross-model-review-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId("review-focus-input")).toHaveValue("panic safety");
+
+    // Paste risky code and run Adversarial Review
+    await page.getByTestId("review-title-input").fill("risky_handler.rs");
+    await page
+      .getByTestId("review-content-input")
+      .fill('pub fn run(raw: &str) { let v = raw.parse::<i32>().unwrap(); let _ = eval("1+1"); println!("{v}"); }');
+    await page.getByTestId("review-mode-adversarial").click();
+    await page.getByTestId("review-run-btn").click();
+
+    // Verify Request Changes verdict, findings, and no same-model warning by default
+    await expect(page.getByTestId("review-report")).toBeVisible();
+    await expect(page.getByTestId("review-verdict-pill")).toHaveText("Request Changes");
+    await expect(page.getByTestId("review-findings-list")).toContainText("CRITICAL");
+    await expect(page.getByTestId("review-same-model-warning")).toHaveCount(0);
+
+    // Selecting the same model as author shows the independent-reviewer warning
+    const authorVal = await page.getByTestId("review-author-select").inputValue();
+    await page.getByTestId("review-reviewer-select").selectOption(authorVal);
+    await page.getByTestId("review-run-btn").click();
+    await expect(page.getByTestId("review-same-model-warning")).toBeVisible();
+
+    // Insert Markdown report into chat
+    await page.getByTestId("review-insert-chat-btn").click();
+    await expect(drawer).toHaveCount(0);
+    await expect(page.getByTestId("message-assistant").last()).toContainText(
+      "Cross-Model Adversarial Review"
+    );
+
+    // Also verify Artifact Canvas "2nd Opinion" button opens the drawer pre-filled with the artifact
+    await page.getByTestId("nav-artifacts").click();
+    await page.locator(".artifact-card").first().click();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await page.getByTestId("artifact-second-opinion-btn").click();
+    await expect(page.getByTestId("cross-model-review-drawer")).toBeVisible();
+    const prefilled = await page.getByTestId("review-content-input").inputValue();
+    expect(prefilled.trim().length).toBeGreaterThan(10);
+  });
 });

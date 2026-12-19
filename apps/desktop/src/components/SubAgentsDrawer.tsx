@@ -43,6 +43,7 @@ export function SubAgentsDrawer({
   const [planning, setPlanning] = useState(false);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedSynthesis, setCopiedSynthesis] = useState(false);
 
   useEffect(() => {
     if (open && defaultGoal && !goal.trim()) {
@@ -226,6 +227,11 @@ export function SubAgentsDrawer({
                     {t.read_only ? "Read-Only" : "Decision Guarded"}
                   </span>
                 </div>
+                {t.workspace_scope && (
+                  <div className="subagent-scope-pill" data-testid={`subagent-task-scope-${idx}`}>
+                    {t.workspace_scope}
+                  </div>
+                )}
                 <textarea
                   className="subagent-task-prompt"
                   rows={2}
@@ -274,6 +280,7 @@ export function SubAgentsDrawer({
                   <div className="subagent-result-summary">{res.summary}</div>
                   <div className="subagent-result-safety">
                     Safety: {res.safety_verdict}
+                    {res.workspace_scope ? ` · ${res.workspace_scope}` : ""}
                   </div>
                   <pre className="subagent-result-output">{res.output_markdown}</pre>
                 </div>
@@ -281,6 +288,22 @@ export function SubAgentsDrawer({
             </div>
 
             <div className="subagents-report-actions">
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(report.synthesis_markdown);
+                  } catch {
+                    // Clipboard unavailable in headless browser
+                  }
+                  setCopiedSynthesis(true);
+                  setTimeout(() => setCopiedSynthesis(false), 1500);
+                }}
+                data-testid="subagents-copy-synthesis-btn"
+              >
+                {copiedSynthesis ? "Copied Synthesis" : "Copy Synthesis"}
+              </button>
               <button
                 type="button"
                 className="secondary-btn"

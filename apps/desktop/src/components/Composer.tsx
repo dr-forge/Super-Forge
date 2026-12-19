@@ -32,6 +32,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/find", description: "Find messages across chats and jump to the match (/find <text>)" },
   { command: "/export", description: "Export this chat transcript as Markdown or JSON" },
   { command: "/memory", description: "Open inspectable Agent Memory Manager & MEMORY.md export" },
+  { command: "/critique", description: "Run Cross-Model Second-Opinion or Adversarial Review (/critique [focus])" },
   { command: "/settings", description: "Open Settings" },
 ];
 

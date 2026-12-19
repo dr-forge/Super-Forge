@@ -31,7 +31,8 @@ use sf_core::{
     RecordUsageInput, UsageError, UsageLedger, UsageSummary, export_transcript, search_transcripts,
     TranscriptExport, TranscriptExportRequest, TranscriptSearchRequest, TranscriptSearchResult,
     CreateMemoryInput, MemoryContextBlock, MemoryError, MemoryExport, MemoryFilter, MemoryKind,
-    MemoryScope, MemoryStore, UpdateMemoryInput, DEFAULT_CONTEXT_MAX_CHARS,
+    MemoryScope, MemoryStore, UpdateMemoryInput, UsageSource, DEFAULT_CONTEXT_MAX_CHARS,
+    run_cross_model_review, CrossModelReviewReport, CrossModelReviewRequest,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
@@ -140,6 +141,7 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/memory/context", get(api_memory_context))
         .route("/api/memory/export", get(api_memory_export))
         .route("/api/memory/{id}", patch(api_update_memory).delete(api_delete_memory))
+        .route("/api/review/cross-model", post(api_cross_model_review))
         .layer(cors)
         .with_state(state)
 }
@@ -1094,6 +1096,7 @@ async fn execute_single_subagent(task: SubAgentTask, project_name: String) -> Su
             completion_tokens: 0,
             total_tokens: 0,
             duration_ms: 4,
+            workspace_scope: task.workspace_scope,
             safety_verdict: verdict,
             summary: format!(
                 "{} sub-agent blocked before execution by safety policy.",
@@ -1160,6 +1163,7 @@ async fn execute_single_subagent(task: SubAgentTask, project_name: String) -> Su
         completion_tokens,
         total_tokens: prompt_tokens.saturating_add(completion_tokens),
         duration_ms,
+        workspace_scope: task.workspace_scope,
         safety_verdict: verdict,
         summary,
         output_markdown,
@@ -1571,6 +1575,33 @@ async fn api_usage_export_csv(
         csv,
     )
         .into_response()
+}
+
+
+async fn api_cross_model_review(
+    State(state): State<MockServerState>,
+    Json(req): Json<CrossModelReviewRequest>,
+) -> Result<Json<CrossModelReviewReport>, (StatusCode, Json<serde_json::Value>)> {
+    match run_cross_model_review(&req) {
+        Ok(report) => {
+            if let Ok(mut ledger) = state.usage_ledger.lock() {
+                let _ = ledger.record(RecordUsageInput {
+                    session_id: "cross-model-review".into(),
+                    model_id: report.reviewer_model_id.clone(),
+                    source: UsageSource::Compare,
+                    prompt_tokens: report.prompt_tokens,
+                    completion_tokens: report.completion_tokens,
+                    latency_ms: report.duration_ms,
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
+            Ok(Json(report))
+        }
+        Err(err) => Err((
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )),
+    }
 }
 
 #[cfg(test)]
@@ -2906,5 +2937,61 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(missing.status(), 404);
+    }
+
+    #[tokio::test]
+    async fn cross_model_review_endpoint_and_usage_tracking() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        // Empty content -> 400
+        let bad = client
+            .post(format!("{base_url}/api/review/cross-model"))
+            .json(&serde_json::json!({
+                "title": "Empty",
+                "content": "   ",
+                "author_model_id": "qwen2.5-coder-14b-q4",
+                "reviewer_model_id": "llama3.2-3b-q4",
+                "mode": "standard"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), 400);
+
+        // Adversarial review against risky snippet -> 200 RequestChanges
+        let ok: serde_json::Value = client
+            .post(format!("{base_url}/api/review/cross-model"))
+            .json(&serde_json::json!({
+                "title": "handler.rs",
+                "content": "pub fn run(x: &str) { let _ = x.parse::<i32>().unwrap(); }",
+                "author_model_id": "qwen2.5-coder-14b-q4",
+                "reviewer_model_id": "deepseek-r1-distill-14b-q4",
+                "mode": "adversarial",
+                "focus": "panic safety and test coverage"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        assert_eq!(ok["verdict"], "request_changes");
+        assert_eq!(ok["mode"], "adversarial");
+        assert!(ok["same_model_warning"].is_null());
+        assert!(ok["findings"].as_array().unwrap().len() >= 2);
+        assert!(ok["markdown_report"].as_str().unwrap().contains("Request Changes"));
+
+        // Usage ledger recorded the review
+        let usage: serde_json::Value = client
+            .get(format!("{base_url}/api/usage"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(usage["total_events"].as_u64().unwrap() >= 1);
     }
 }

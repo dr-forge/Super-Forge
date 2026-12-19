@@ -369,3 +369,28 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
    - Source: [Android Police — I gave Antigravity my local research folder; it outperformed Gemini (Dec 14, 2026)](https://www.androidpolice.com/antigravity-outperformed-gemini-on-research/)
    - Key takeaway: Users strongly prefer AI workspaces that directly manage local files and notes and emit concrete, reusable artifacts across multi-step work rather than ephemeral chat-only replies.
    - Super Forge action: Reinforced portable local-first outputs by making Agent Memory exportable as standard `MEMORY.md` with exact UTF-8 byte reporting and direct copy/download controls.
+
+
+---
+
+## 19. Hourly Pass Research Updates — Dec 19, 2026 — 6:00 AM PST
+
+1. **Cross-Model Second-Opinion & Adversarial Code Review (`/codex:review`, `/codex:adversarial-review`, `/code-review`)**
+   - Developers increasingly pair two distinct AI models/harnesses so an independent model reviews another model's code, diffs, or plans — both standard bug/security audits and **adversarial reviews** that challenge design assumptions — and strongly prefer running that second opinion inside one workspace instead of copy-pasting between apps.
+   - Sources:
+     - [DEV Community — How to have Codex review Claude Code's work (and Claude review Codex's) (Dec 4, 2026)](https://dev.to/nora_podium/how-to-have-codex-review-claude-codes-work-and-claude-review-codexs-14km)
+     - [Enjoy Agentic Industries — Antigravity vs Codex in 2026: which to use, and when to use both (updated Dec 18, 2026)](https://enjoy.dev/blog/antigravity-vs-codex/)
+   - Verification: both fetched this pass via `webFetch`.
+   - **Super Forge action (new feature)**: Shipped end-to-end **Cross-Model Second-Opinion & Adversarial Review** (`sf-core::review`, `sf-mock-server` `POST /api/review/cross-model` wired into `UsageLedger`, Tauri v2 `run_cross_model_review` IPC command, `CrossModelReviewDrawer`, `/critique` slash command, Command Palette action, and one-click `2nd Opinion` button in `ArtifactCanvas`).
+
+2. **Parallel Sub-Agent Worktree Isolation & Cowork Safety/Reliability Feedback**
+   - Developers praise Claude Code Desktop's ability to run parallel subsessions with isolated git worktrees so concurrent agents don't clobber each other, while a synthesis of 296 Hacker News commenters on Claude Cowork (109 recommend, 41 mixed, 146 criticize) highlights concerns around file exfiltration risk, permission babysitting, and flaky reliability when agent scopes aren't explicitly isolated.
+   - Sources:
+     - [HackerApproved — Claude Cowork: what 296 Hacker News commenters say](https://hackerapproved.com/p/claude-cowork/)
+     - [The Product Compass — Claude Desktop v2.0 / Code Tab Guide (updated Nov 16, 2026)](https://www.productcompass.pm/p/claude-desktop-code-tab)
+     - [Collabnix — Claude Code Multi-Agent & Subagents: Run Parallel AI Tasks Like a Pro (Dec 19, 2026)](https://collabnix.com/claude-code-multi-agent-subagents-run-parallel-ai-tasks-like-a-pro/)
+   - Verification: all fetched/verified this pass.
+   - **Super Forge action (existing feature tweak)**: Enhanced `sf-core::subagents` and `SubAgentsDrawer` to assign and display explicit per-task isolated worktree scopes (`worktree: sf-agent-* (read-only snapshot)` vs `(isolated branch)`) in planned tasks, result cards, and synthesis Markdown, plus added a one-click **Copy Synthesis** action.
+
+3. **Background Streaming Cleanup on Chat Deletion (Bugfix)**
+   - Audited `App.tsx` `handleDeleteSession` and fixed a real lifecycle bug where deleting a non-active chat that was still streaming in the background left its SSE request orphaned and `isStreaming` stuck active, while also removing a React state-updater side effect (`setActiveSessionId` called inside `setSessions`). Added a Playwright E2E regression test proving immediate abort and active-chat unlock.

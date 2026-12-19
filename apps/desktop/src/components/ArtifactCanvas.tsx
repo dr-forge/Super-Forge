@@ -6,6 +6,7 @@ interface ArtifactCanvasProps {
   title: string;
   code: string;
   onUpdateCode?: (nextCode: string) => void;
+  onRequestSecondOpinion?: (title: string, code: string) => void;
   onClose: () => void;
 }
 
@@ -72,6 +73,7 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
   title,
   code,
   onUpdateCode,
+  onRequestSecondOpinion,
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
@@ -246,6 +248,17 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
           >
             Harden
           </button>
+          {onRequestSecondOpinion && (
+            <button
+              type="button"
+              className="subtle-btn artifact-quick-btn"
+              onClick={() => onRequestSecondOpinion(title, code)}
+              disabled={loadingDiff}
+              data-testid="artifact-second-opinion-btn"
+            >
+              2nd Opinion
+            </button>
+          )}
         </div>
       </div>
 

@@ -61,6 +61,8 @@ pub struct SubAgentTask {
     pub prompt: String,
     pub read_only: bool,
     pub safety_policy: RoutineSafetyPolicy,
+    #[serde(default)]
+    pub workspace_scope: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +76,8 @@ pub struct SubAgentRunResult {
     pub completion_tokens: u32,
     pub total_tokens: u32,
     pub duration_ms: u64,
+    #[serde(default)]
+    pub workspace_scope: String,
     pub safety_verdict: String,
     pub summary: String,
     pub output_markdown: String,
@@ -169,13 +173,20 @@ pub fn plan_subagent_tasks(
                 ),
             };
 
+            let id = format!("agent-{}-{}", idx + 1, role.label().to_lowercase());
+            let workspace_scope = if role.is_read_only() {
+                format!("worktree: sf-{id} (read-only snapshot)")
+            } else {
+                format!("worktree: sf-{id} (isolated branch)")
+            };
             SubAgentTask {
-                id: format!("agent-{}-{}", idx + 1, role.label().to_lowercase()),
+                id,
                 role,
                 title,
                 prompt,
                 read_only: role.is_read_only(),
                 safety_policy: role.default_safety_policy(),
+                workspace_scope,
             }
         })
         .collect()
@@ -302,7 +313,8 @@ mod tests {
                     completion_tokens: 80,
                     total_tokens: 200,
                     duration_ms: 42,
-                    safety_verdict: "Allowed (read-only)".into(),
+                    workspace_scope: "worktree: sf-test (read-only snapshot)".into(),
+                safety_verdict: "Allowed (read-only)".into(),
                     summary: "Mapped 3 streaming modules.".into(),
                     output_markdown: "- api.ts\n- mock-server".into(),
                 },
@@ -316,7 +328,8 @@ mod tests {
                     completion_tokens: 0,
                     total_tokens: 0,
                     duration_ms: 5,
-                    safety_verdict: "Blocked: destructive pattern detected".into(),
+                    workspace_scope: "worktree: sf-test (read-only snapshot)".into(),
+                safety_verdict: "Blocked: destructive pattern detected".into(),
                     summary: "Blocked before execution.".into(),
                     output_markdown: "Blocked by safety policy.".into(),
                 },
@@ -331,5 +344,19 @@ mod tests {
         assert_eq!(report.total_tokens, 200);
         assert!(report.synthesis_markdown.contains("Parallel Sub-Agent Synthesis"));
         assert!(report.synthesis_markdown.contains("Mapped 3 streaming modules."));
+    }
+
+    #[test]
+    fn planned_subagents_carry_isolated_worktree_scopes() {
+        let tasks = plan_subagent_tasks(
+            "Verify worktree isolation",
+            "super-forge",
+            &[SubAgentRole::Explorer, SubAgentRole::Implementer],
+        );
+        assert_eq!(tasks.len(), 2);
+        assert!(tasks[0].workspace_scope.contains("worktree: sf-agent-1-explorer"));
+        assert!(tasks[0].workspace_scope.contains("read-only snapshot"));
+        assert!(tasks[1].workspace_scope.contains("worktree: sf-agent-2-implementer"));
+        assert!(tasks[1].workspace_scope.contains("isolated branch"));
     }
 }
