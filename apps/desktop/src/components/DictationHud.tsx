@@ -4,6 +4,7 @@ import { DictationState, DictationStyle } from "../types/domain";
 interface DictationHudProps {
   state: DictationState;
   style?: DictationStyle;
+  commandInstruction?: string;
   onCancel: () => void;
 }
 
@@ -14,9 +15,13 @@ const LABELS: Record<Exclude<DictationState, "idle">, string> = {
   injecting: "Injecting at cursor...",
 };
 
+export const DICTATION_PRIVACY_GUARD_TEXT =
+  "Local-first · Mic active only while held/latched · Password/terminal fields excluded";
+
 export const DictationHud: React.FC<DictationHudProps> = ({
   state,
   style = "Polished",
+  commandInstruction = "",
   onCancel,
 }) => {
   if (state === "idle") return null;
@@ -34,6 +39,18 @@ export const DictationHud: React.FC<DictationHudProps> = ({
       <span className="hud-label">{LABELS[state]}</span>
       <span className="hud-style-badge" data-testid="dictation-hud-style">
         {style}
+      </span>
+      {commandInstruction && (
+        <span className="hud-style-badge" data-testid="dictation-hud-command">
+          Command: {commandInstruction}
+        </span>
+      )}
+      <span
+        className="dictation-privacy-badge"
+        data-testid="dictation-privacy-badge"
+        title="Dictation privacy & safety guard"
+      >
+        {DICTATION_PRIVACY_GUARD_TEXT}
       </span>
       <button
         type="button"

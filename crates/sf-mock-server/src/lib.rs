@@ -174,6 +174,10 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/workspace/context/resolve", post(api_workspace_context_resolve))
         .route("/api/research/plan", post(api_research_plan))
         .route("/api/research/run", post(api_research_run))
+        .route("/api/git/status", get(api_git_status))
+        .route("/api/git/diff", get(api_git_diff))
+        .route("/api/git/draft-commit", post(api_git_draft_commit))
+        .route("/api/git/draft-pr", post(api_git_draft_pr))
         .layer(cors)
         .with_state(state)
 }
@@ -3887,4 +3891,43 @@ mod tests {
             .unwrap();
         assert_eq!(temp["sources"], serde_json::json!(["workspace_files"]));
     }
+}
+
+// ---------------------------------------------------------------------------
+// Local-first Git & PR Workflow Workbench (/git)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct GitPathQuery {
+    path: Option<String>,
+    file: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GitPathBody {
+    #[serde(default)]
+    path: Option<String>,
+}
+
+async fn api_git_status(
+    Query(query): Query<GitPathQuery>,
+) -> Json<sf_core::git_workflow::GitWorkflowSnapshot> {
+    Json(sf_core::git_workflow::inspect_git_workflow(query.path.as_deref()))
+}
+
+async fn api_git_diff(Query(query): Query<GitPathQuery>) -> Json<sf_core::git_workflow::GitFileDiff> {
+    let file = query.file.unwrap_or_default();
+    Json(sf_core::git_workflow::git_file_diff(query.path.as_deref(), &file))
+}
+
+async fn api_git_draft_commit(
+    body: Option<Json<GitPathBody>>,
+) -> Json<sf_core::git_workflow::GitCommitDraft> {
+    let path = body.and_then(|Json(b)| b.path);
+    Json(sf_core::git_workflow::draft_git_commit(path.as_deref()))
+}
+
+async fn api_git_draft_pr(body: Option<Json<GitPathBody>>) -> Json<sf_core::git_workflow::GitPrDraft> {
+    let path = body.and_then(|Json(b)| b.path);
+    Json(sf_core::git_workflow::draft_git_pr(path.as_deref()))
 }

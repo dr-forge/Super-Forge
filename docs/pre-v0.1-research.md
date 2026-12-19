@@ -499,3 +499,25 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
 - **Bugfix**: @ context resolution ignored headers, fences, the wrapper, and notes when enforcing the token budget, so blocks exceeded the budget; the budget now caps the whole rendered block. The fallback marker was corrected from a stray dollar-bracket form to plain [Context: …].
 - **Existing Feature Tweak**: Usage & Cost Ledger gained a **By Workflow** breakdown (calls, tokens, token share, local $0 vs cloud calls, cost).
 - **New Feature**: **Local-First Deep Research Studio (/research)** with editable plan, source scoping, clickable [R#] citations, Markdown download, and Artifact Canvas handoff.
+
+## 24. Hourly Pass Research Updates — Dec 19, 2026 — 11:00 AM PST
+
+### Verified User Feedback & Industry Signals (Fetched & Verified Dec 19, 2026)
+
+1. **Codex Code Review in the ChatGPT Desktop App**
+   - [Codex Workshop — Codex Code Review: Desktop App and Automatic PR Reviews (Sep 29, 2026)](https://www.codexworkshop.com/research/codex-code-review-desktop-app-setup): Codex Code Review, announced at DevDay on 29 September 2026, "puts a pull request's description, changed files, comments, and checks in one place". Reviewers "Read Summary for the description, activity, comments, and checks" and "Open Changes to see the diff with comments beside it"; "Mark as viewed tracks the files you have read". "Local /review in the CLI, IDE, and app" is available on "All plans, including API-key sign-in".
+   - [MergeHelper — How to review a pull request with Claude Code, Codex or Cursor (Nov 8, 2026)](https://mergehelper.com/guides/review-pull-requests-with-claude-code): "The most useful thing an AI can do before you review is tell you where to start." Its sample prompt asks for a three-sentence summary, "List the changed files in the order I should read them", closer-look items, and "the scenarios I should test by hand". It notes daily-review friction: "The answer is a block of terminal text, with no link to the lines it talks about. You still switch to the browser to read the diff".
+   - **Takeaway for Super Forge**: put a branch's summary, changed files, diffs, reading order, and manual test scenarios in one local desktop review workbench.
+
+2. **Claude Desktop "Quick Write" Dictation & Command-Mode Rewrites**
+   - [TechPlugged — Claude can now type for you in almost any desktop app (Dec 18, 2026)](https://techplugged.com/claude-can-now-type-for-you-in-almost-any-desktop-app/): Anthropic announced "quick write" on "Thursday, 17 December". Users "hold a keyboard shortcut and speak. A second shortcut asks Claude to write a response or edit highlighted text, for example by shortening a paragraph or making it friendlier." It "runs through the Claude desktop app on Mac, Windows and Linux" and "doesn't work in terminal or password fields". "Anthropic says quick write listens only while the shortcut is held and does not store audio."
+   - **Takeaway for Super Forge**: offer one-click rewrite presets for Command Mode and make the privacy boundaries (local-first, mic only while held/latched, excluded fields) visible.
+
+3. **Calm, Ergonomic Dark/Light UI Stability**
+   - [GitHub anthropics/claude-code #104695 — Desktop (Windows) fizzy_lake redesign dark theme regression](https://github.com/anthropics/claude-code/issues/104695): "Claude had the best interface of any AI app: calm, premium, and comfortable to read for hours. Today's update threw that away." The reporter writes: "I'm an engineer who spends 12+ hours a day in this app, and what used to be the calmest, most comfortable interface I use now feels loud and harsh", and asks to "roll it back, or at minimum give us a Classic option."
+   - **Takeaway for Super Forge**: avoid harsh contrast and disruptive visual churn; preserve the calm dark/light theme, the bottom-left gear Settings icon, and the 16-bit Silkscreen header.
+
+### Shipped in This Pass (Dec 19, 2026 — 11:00 AM PST)
+- **Bugfix**: `sf-dictation` Pass A "scratch that" / "never mind" kept a cancelled clause when that clause ended with sentence punctuation right before the cue ("send it to bob period scratch that send it to alice period" became "send it to bob. Send it to alice."). The terminator that closes the cancelled clause is now skipped when searching back for the previous sentence boundary.
+- **Existing Feature Tweak**: Dictation gained one-click Command Mode rewrite presets (Shorten, Friendlier, Fix Grammar, Bulletize) in Settings → Dictation, and a compact Privacy & Safety Guard badge ("Local-first · Mic active only while held/latched · Password/terminal fields excluded") in Settings and the Dictation HUD; the HUD also shows the active Command Mode instruction.
+- **New Feature**: **Local-First Git & PR Workflow Workbench (`/git`)** with branch status, reading-order file list, colored diff viewer, Pre-Commit Safety Checks, Conventional Commit draft, and PR description + manual test checklist with Artifact Canvas and /critique handoff.

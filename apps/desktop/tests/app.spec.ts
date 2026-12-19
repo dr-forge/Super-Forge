@@ -2346,4 +2346,165 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("research-plan-sources")).not.toContainText("Knowledge Base");
     await expect(page.getByTestId("research-plan-sources")).not.toContainText("Agent Memory");
   });
+
+  test("Dictation tweak: Command Mode rewrite presets set the instruction without stealing focus, and privacy guard shows in Settings and HUD", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    // Activate an STT model so the HUD can run.
+    await page.getByTestId("mic-btn").click();
+    await expect(page.getByTestId("gating-banner")).toBeVisible();
+    await page.getByTestId("gating-open-settings-btn").click();
+    await page
+      .getByTestId("recommendations-list")
+      .locator("button", { hasText: /Activate/i })
+      .first()
+      .click();
+    await page.getByTestId("settings-tab-dictation").click();
+    await expect(page.getByTestId("settings-panel-dictation")).toBeVisible();
+
+    const guard = "Local-first · Mic active only while held/latched · Password/terminal fields excluded";
+    await expect(page.getByTestId("settings-dictation-privacy-badge")).toHaveText(guard);
+
+    const instruction = page.getByTestId("dictation-command-instruction");
+    await expect(instruction).toHaveText("No Command Mode preset selected.");
+    for (const [id, label] of [
+      ["shorten", "Shorten"],
+      ["friendlier", "Friendlier"],
+      ["fix-grammar", "Fix Grammar"],
+      ["bulletize", "Bulletize"],
+    ]) {
+      await expect(page.getByTestId(`dictation-preset-${id}`)).toHaveText(label);
+    }
+
+    // Focus an input first: choosing a preset must not steal focus.
+    await page.getByTestId("dictation-test-input").click();
+    await page.getByTestId("dictation-preset-shorten").click();
+    await expect(page.getByTestId("dictation-preset-shorten")).toHaveAttribute("aria-pressed", "true");
+    await expect(instruction).toContainText("Shorten the highlighted text");
+    await expect(page.getByTestId("dictation-test-input")).toBeFocused();
+
+    await page.getByTestId("dictation-preset-bulletize").click();
+    await expect(page.getByTestId("dictation-preset-shorten")).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByTestId("dictation-preset-bulletize")).toHaveClass(/active/);
+    await expect(instruction).toContainText("bullet points");
+
+    // Clicking the active preset clears it.
+    await page.getByTestId("dictation-preset-bulletize").click();
+    await expect(instruction).toHaveText("No Command Mode preset selected.");
+    await page.getByTestId("dictation-preset-friendlier").click();
+
+    // Existing cleanup tester still works.
+    await page.getByTestId("dictation-test-input").fill("Let's meet at 3, actually, make it 4");
+    await page.getByTestId("dictation-test-run").click();
+    await expect(page.getByTestId("dictation-test-output")).toHaveText("Let's meet at 4");
+
+    await page.getByTestId("test-dictation-btn").click();
+    const hud = page.getByTestId("dictation-hud");
+    await expect(hud).toBeVisible();
+    await expect(page.getByTestId("dictation-privacy-badge")).toHaveText(guard);
+    await expect(page.getByTestId("dictation-hud-command")).toContainText("friendlier");
+  });
+
+  test("Git & PR Workflow Workbench (/git): status, reading order, diff viewer, pre-commit checks, commit and PR drafts with Canvas and /critique handoff", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const input = page.getByTestId("prompt-input");
+    await input.fill("/git");
+    await input.press("Enter");
+
+    const drawer = page.getByTestId("git-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId("git-branch-bar")).toBeVisible();
+    await expect(page.getByTestId("git-branch-name")).not.toHaveText("");
+    await expect(page.getByTestId("git-ahead-behind")).toContainText("↑");
+    await expect(page.getByTestId("git-preflight-panel")).toBeVisible();
+    await expect(page.getByTestId("git-preflight-summary")).toContainText("finding");
+    await expect(page.getByTestId("git-recent-commits").locator("li").first()).toBeVisible();
+
+    const rows = page.getByTestId("git-file-row");
+    const count = await rows.count();
+    if (count > 0) {
+      await expect(rows.first().getByTestId("git-reading-badge")).toBeVisible();
+      await rows.first().click();
+      await expect(page.getByTestId("git-diff-hunk").first()).toBeVisible();
+      const changed = page.locator(
+        '[data-testid="git-diff-line-added"], [data-testid="git-diff-line-removed"]'
+      );
+      await expect(changed.first()).toBeVisible();
+      if (count > 1) {
+        const secondPath = await rows.nth(1).getAttribute("data-path");
+        await rows.nth(1).click();
+        await expect(page.getByTestId("git-diff-viewer")).toContainText(secondPath ?? "");
+      }
+    } else {
+      await expect(page.getByTestId("git-clean-state")).toBeVisible();
+    }
+
+    await page.getByTestId("git-draft-commit-btn").click();
+    const commit = page.getByTestId("git-commit-draft");
+    await expect(commit).toBeVisible();
+    if (count > 0) {
+      await expect(commit).toHaveText(/^(feat|fix|docs|test|chore)(\([^)]+\))?: /);
+      await expect(page.getByTestId("git-copy-commit-btn")).toBeVisible();
+    }
+
+    await page.getByTestId("git-draft-pr-btn").click();
+    const pr = page.getByTestId("git-pr-draft");
+    await expect(pr).toBeVisible();
+    await expect(pr).toContainText("### Changed Files (suggested reading order)");
+    await expect(pr).toContainText("### Manual Test Checklist");
+    await expect(pr).toContainText("### Pre-Commit Safety Checks");
+
+    // Send to /critique handoff
+    await page.getByTestId("git-pr-critique-btn").click();
+    await expect(drawer).toBeHidden();
+    await expect(page.getByTestId("review-content-input")).toHaveValue(/Manual Test Checklist/);
+    await page.keyboard.press("Escape");
+
+    // Sidebar quick button + Artifact Canvas handoff
+    await page.getByTestId("nav-git").click();
+    await expect(drawer).toBeVisible();
+    await page.getByTestId("git-draft-pr-btn").click();
+    await page.getByTestId("git-pr-canvas-btn").click();
+    await expect(drawer).toBeHidden();
+    const canvas = page.getByTestId("artifact-canvas");
+    await expect(canvas).toBeVisible();
+    await expect(canvas).toContainText("Manual Test Checklist");
+  });
+
+  test("Git & PR Workflow Workbench: Command Palette entry opens it and a non-git path reports a graceful error", async ({
+    page,
+    request,
+  }) => {
+    await page.goto("/");
+    await page.keyboard.press("Control+k");
+    const paletteItem = page.getByText("Git & PR Workbench (/git)");
+    if (!(await paletteItem.isVisible().catch(() => false))) {
+      await page.keyboard.press("Meta+k");
+    }
+    await expect(paletteItem).toBeVisible();
+    await paletteItem.click();
+    await expect(page.getByTestId("git-drawer")).toBeVisible();
+
+    await page.getByTestId("git-path-input").fill("/tmp");
+    await page.getByTestId("git-refresh-btn").click();
+    await expect(page.getByTestId("git-error")).toContainText("Not a git repository");
+
+    const status = await request.get("http://127.0.0.1:4177/api/git/status");
+    expect(status.ok()).toBeTruthy();
+    const snap = await status.json();
+    expect(snap.is_git_repo).toBeTruthy();
+    expect(Array.isArray(snap.files)).toBeTruthy();
+    expect(snap.commit_draft).toBeTruthy();
+    expect(snap.pr_draft.description).toContain("Manual Test Checklist");
+
+    const commit = await request.post("http://127.0.0.1:4177/api/git/draft-commit", { data: {} });
+    expect(commit.ok()).toBeTruthy();
+    const pr = await request.post("http://127.0.0.1:4177/api/git/draft-pr", { data: {} });
+    expect(pr.ok()).toBeTruthy();
+    const diff = await request.get("http://127.0.0.1:4177/api/git/diff?file=../etc/passwd");
+    expect((await diff.json()).error).toContain("relative");
+  });
 });

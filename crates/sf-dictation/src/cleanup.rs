@@ -159,8 +159,18 @@ fn apply_clause_cancellation(input: &str) -> String {
         let before = &text[..start];
         let after = &text[end..];
 
-        // Find the previous sentence boundary in `before`
-        let boundary = before
+        // Find the previous sentence boundary in `before`. A sentence terminator
+        // ('.', '?', '!', or a line break) that directly closes the clause right before
+        // the cue belongs to the cancelled clause itself ("send it to bob. scratch that
+        // send it to alice"), so skip it and keep searching further back.
+        let mut search_end = before.trim_end().len();
+        let trimmed_before = &before[..search_end];
+        if let Some(last) = trimmed_before.chars().next_back() {
+            if matches!(last, '.' | '?' | '!' | '\n') {
+                search_end -= last.len_utf8();
+            }
+        }
+        let boundary = before[..search_end]
             .char_indices()
             .rev()
             .find(|(_, c)| matches!(c, '.' | '?' | '!' | '\n'))
@@ -800,5 +810,53 @@ mod tests {
         assert_eq!(pass_a_deterministic("like I said, it works", &dict), "like I said, it works");
         assert_eq!(pass_a_deterministic("well, like, it works", &dict), "well, it works");
         assert_eq!(pass_a_deterministic("like, open the repo", &dict), "open the repo");
+    }
+
+    #[test]
+    fn pass_a_scratch_that_drops_clause_closed_by_sentence_terminator() {
+        let dict = HashMap::new();
+        // Spoken "period" closes the cancelled sentence before the cue.
+        assert_eq!(
+            pass_a_deterministic(
+                "send it to bob period scratch that send it to alice period",
+                &dict
+            ),
+            "send it to alice."
+        );
+        // Literal terminators ('.', '?', '!') directly before the cue close the cancelled clause.
+        assert_eq!(
+            pass_a_deterministic("send it to bob. scratch that send it to alice", &dict),
+            "send it to alice"
+        );
+        assert_eq!(
+            pass_a_deterministic("are you free? scratch that, are you available tomorrow?", &dict),
+            "are you available tomorrow?"
+        );
+        assert_eq!(
+            pass_a_deterministic("great work! never mind, thanks anyway", &dict),
+            "thanks anyway"
+        );
+        // Earlier sentences are still preserved; only the terminated cancelled clause is dropped.
+        assert_eq!(
+            pass_a_deterministic("keep this. drop this. scratch that use this.", &dict),
+            "keep this. Use this."
+        );
+        assert_eq!(
+            pass_a_deterministic(
+                "Intro done period keep this period drop this period scratch that use this",
+                &dict
+            ),
+            "Intro done. Use this"
+        );
+        // Cue with nothing after it removes the cancelled sentence entirely.
+        assert_eq!(pass_a_deterministic("hello period scratch that", &dict), "");
+        // Existing comma-separated behaviour is unchanged.
+        assert_eq!(
+            pass_a_deterministic(
+                "Tests passed. Deploy to staging, scratch that, run benchmarks.",
+                &dict
+            ),
+            "Tests passed. Run benchmarks."
+        );
     }
 }

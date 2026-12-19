@@ -40,6 +40,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/hooks", description: "Open Deterministic Lifecycle Hooks & Fail-Closed Guardrail Studio" },
   { command: "/rag", description: "Open Local Knowledge Base & Cited RAG Studio (/rag [query])" },
   { command: "/research", description: "Open Local-First Deep Research Studio with editable plan & cited report (/research [topic])" },
+  { command: "/git", description: "Open Local-First Git & PR Workflow Workbench: status, diffs, pre-commit checks, commit & PR drafts" },
   { command: "/settings", description: "Open Settings" },
 ];
 

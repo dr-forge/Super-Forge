@@ -73,6 +73,10 @@ import {
   ResearchReport,
   ResearchSessionMessage,
   ResearchSourceKind,
+  GitWorkflowSnapshot,
+  GitFileDiff,
+  GitCommitDraft,
+  GitPrDraft,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -1345,4 +1349,39 @@ export async function runDeepResearch(input: {
   const invoke = tauriInvoke();
   if (invoke) return invoke<ResearchReport>("run_deep_research", { request });
   return postJson<ResearchReport>("/api/research/run", request);
+}
+
+// ---------------------------------------------------------------------------
+// Local-first Git & PR Workflow Workbench (/git)
+// ---------------------------------------------------------------------------
+
+export async function fetchGitWorkflowSnapshot(path?: string): Promise<GitWorkflowSnapshot> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<GitWorkflowSnapshot>("git_workflow_snapshot", { path: path ?? null });
+  const qs = path ? `?path=${encodeURIComponent(path)}` : "";
+  const res = await fetch(`${MOCK_BASE}/api/git/status${qs}`);
+  if (!res.ok) throw new Error(`/api/git/status failed: ${res.status}`);
+  return res.json();
+}
+
+export async function fetchGitFileDiff(file: string, path?: string): Promise<GitFileDiff> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<GitFileDiff>("git_file_diff", { path: path ?? null, file });
+  const params = new URLSearchParams({ file });
+  if (path) params.set("path", path);
+  const res = await fetch(`${MOCK_BASE}/api/git/diff?${params.toString()}`);
+  if (!res.ok) throw new Error(`/api/git/diff failed: ${res.status}`);
+  return res.json();
+}
+
+export async function draftGitCommitMessage(path?: string): Promise<GitCommitDraft> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<GitCommitDraft>("git_draft_commit", { path: path ?? null });
+  return postJson<GitCommitDraft>("/api/git/draft-commit", { path: path ?? null });
+}
+
+export async function draftGitPrDescription(path?: string): Promise<GitPrDraft> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<GitPrDraft>("git_draft_pr", { path: path ?? null });
+  return postJson<GitPrDraft>("/api/git/draft-pr", { path: path ?? null });
 }
