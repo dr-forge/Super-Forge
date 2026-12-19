@@ -485,4 +485,93 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("message-user").nth(1)).toContainText("Execute approved plan:");
     await expect(page.getByTestId("message-assistant")).toHaveCount(2, { timeout: 5000 });
   });
+
+  test("sidebar inline quick-filter filters sessions in zero extra clicks and displays visual hierarchy markers", async ({ page }) => {
+    await page.goto("/");
+
+    // Create two distinct sessions
+    await page.getByTestId("prompt-input").fill("Alpha rust architecture review");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    await page.getByTestId("new-chat-btn").click();
+    await page.getByTestId("prompt-input").fill("Beta frontend polish notes");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    // Visual hierarchy markers: color-coded dots and message count pills visible in sidebar
+    await expect(page.getByTestId("session-type-dot").first()).toBeVisible();
+    await expect(page.locator(".chat-meta-pill").first()).toContainText("2");
+
+    // Inline quick-filter input directly in sidebar
+    const filterInput = page.getByTestId("sidebar-filter-input");
+    await filterInput.fill("Alpha rust");
+    await expect(page.getByTestId("chat-list")).toContainText("Alpha rust");
+    await expect(page.getByTestId("chat-list")).not.toContainText("Beta frontend");
+
+    // Non-matching query displays empty state
+    await filterInput.fill("nonexistent-session-xyz");
+    await expect(page.getByTestId("sidebar-filter-empty")).toBeVisible();
+    await expect(page.getByTestId("sidebar-filter-empty")).toContainText("No matching chats");
+
+    // Clear button restores all sessions
+    await page.getByTestId("sidebar-filter-clear").click();
+    await expect(filterInput).toHaveValue("");
+    await expect(page.getByTestId("chat-list")).toContainText("Alpha rust");
+    await expect(page.getByTestId("chat-list")).toContainText("Beta frontend");
+  });
+
+  test("ArtifactCanvas inline diff review supports per-hunk accept/reject and applies only accepted hunks", async ({ page }) => {
+    await page.goto("/");
+
+    // Open Artifacts view and select the first artifact
+    await page.getByTestId("nav-artifacts").click();
+    await page.locator(".artifact-card").first().click();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+
+    // Switch to Edit mode and craft a deterministic 2-hunk edit (top & bottom separated by unchanged lines)
+    await page.getByTestId("artifact-mode-edit").click();
+    const editor = page.getByTestId("artifact-editor");
+    await expect(editor).toBeVisible();
+    const originalText = await editor.inputValue();
+    const lines = originalText.split("\n");
+    const padded =
+      lines.length >= 8
+        ? lines
+        : [
+            ...lines,
+            "// context line 1",
+            "// context line 2",
+            "// context line 3",
+            "// context line 4",
+            "// context line 5",
+            "// context line 6",
+            "// footer original",
+          ];
+    // First apply baseline if short, else directly edit first and last line
+    const edited = [...padded];
+    edited[0] = "// TOP_HUNK_ACCEPTED_MARKER";
+    edited[edited.length - 1] = "// BOTTOM_HUNK_REJECTED_MARKER";
+    await editor.fill(edited.join("\n"));
+
+    // Click Review Diff -> computes diff via /api/diff/compute
+    await page.getByTestId("artifact-review-diff-btn").click();
+    await expect(page.getByTestId("artifact-diff-view")).toBeVisible();
+    await expect(page.getByTestId("diff-hunk-0")).toBeVisible();
+    await expect(page.getByTestId("diff-hunk-1")).toBeVisible();
+    await expect(page.getByTestId("diff-summary")).toContainText("+");
+
+    // Accept hunk 0, Reject hunk 1
+    await page.getByTestId("diff-hunk-accept-0").click();
+    await expect(page.getByTestId("diff-hunk-accept-0")).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("diff-hunk-reject-1").click();
+    await expect(page.getByTestId("diff-hunk-reject-1")).toHaveAttribute("aria-pressed", "true");
+
+    // Apply decisions -> updates artifact code with ONLY hunk 0 accepted
+    await page.getByTestId("diff-apply-btn").click();
+    await expect(page.getByTestId("artifact-diff-notice")).toContainText("1 accepted, 1 rejected");
+    const finalView = page.getByTestId("artifact-code-view");
+    await expect(finalView).toContainText("TOP_HUNK_ACCEPTED_MARKER");
+    await expect(finalView).not.toContainText("BOTTOM_HUNK_REJECTED_MARKER");
+  });
 });

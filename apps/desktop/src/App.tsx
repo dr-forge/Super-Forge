@@ -1732,6 +1732,15 @@ export function App() {
           <ArtifactCanvas
             title={activeArtifact.title}
             code={activeArtifact.code}
+            onUpdateCode={(nextCode) => {
+              const targetTitle = activeArtifact.title;
+              setActiveArtifact((prev) => (prev ? { ...prev, code: nextCode } : null));
+              setArtifacts((prev) =>
+                prev.map((a) =>
+                  a.title === targetTitle ? { ...a, code: nextCode, updatedAt: nowLabel() } : a
+                )
+              );
+            }}
             onClose={() => setActiveArtifact(null)}
           />
         )}

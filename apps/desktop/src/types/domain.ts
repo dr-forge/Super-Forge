@@ -236,3 +236,39 @@ export interface ScheduledRoutine {
   last_run_at_ms: number | null;
   run_history: RoutineRun[];
 }
+
+export type DiffLineKind = "context" | "removed" | "added";
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  old_line: number | null;
+  new_line: number | null;
+  text: string;
+}
+
+export interface DiffHunk {
+  id: number;
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+  lines: DiffLine[];
+}
+
+export interface ArtifactDiff {
+  hunks: DiffHunk[];
+  added_lines: number;
+  removed_lines: number;
+  has_changes: boolean;
+}
+
+export interface HunkDecision {
+  hunk_id: number;
+  accept: boolean;
+}
+
+export interface DiffApplyResult {
+  content: string;
+  accepted_hunks: number;
+  rejected_hunks: number;
+}
