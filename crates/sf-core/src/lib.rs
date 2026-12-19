@@ -1,3 +1,4 @@
+pub mod diff;
 pub mod gating;
 pub mod plan;
 pub mod routines;
@@ -5,6 +6,10 @@ pub mod rules;
 pub mod session;
 pub mod slots;
 
+pub use diff::{
+    apply_hunk_decisions, compute_line_diff, ArtifactDiff, DiffHunk, DiffLine, DiffLineKind,
+    HunkDecision,
+};
 pub use gating::{CapabilityGate, FeatureKind, GatingDecision, SlotKind};
 pub use plan::{
     format_plan_execution_prompt, parse_plan_markdown, ExecutionPlan, PlanStatus, PlanStep,

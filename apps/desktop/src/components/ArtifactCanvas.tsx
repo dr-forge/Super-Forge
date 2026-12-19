@@ -1,17 +1,64 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
+import { applyArtifactDiffHunks, computeArtifactDiff } from "../lib/api";
+import { ArtifactDiff, HunkDecision } from "../types/domain";
 
 interface ArtifactCanvasProps {
   title: string;
   code: string;
+  onUpdateCode?: (nextCode: string) => void;
   onClose: () => void;
+}
+
+type CanvasMode = "view" | "edit" | "diff";
+
+function buildSuggestedPolish(source: string): string {
+  const lines = source.split("\n");
+  if (lines.length === 0) {
+    return "// Refined by Super Forge";
+  }
+  const next = [...lines];
+  // Hunk 1: polish header / first line
+  const first = next[0] ?? "";
+  if (first.startsWith("//")) {
+    next[0] = first.includes("(polished)") ? first : `${first} (polished)`;
+  } else if (first.startsWith("#")) {
+    next[0] = first.includes("(Refined)") ? first : `${first} (Refined)`;
+  } else {
+    next[0] = `// Refined header\n${first}`;
+  }
+  // Hunk 2: add/refine trailing note at the bottom (keeping middle lines untouched)
+  const last = next[next.length - 1] ?? "";
+  if (last.includes("Verified for release")) {
+    next[next.length - 1] = last.replace("Verified for release", "Verified & polished");
+  } else {
+    next.push("");
+    next.push("// Verified for release by Super Forge");
+  }
+  return next.join("\n");
 }
 
 export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
   title,
   code,
+  onUpdateCode,
   onClose,
 }) => {
   const [copied, setCopied] = useState(false);
+  const [mode, setMode] = useState<CanvasMode>("view");
+  const [draft, setDraft] = useState(code);
+  const [diff, setDiff] = useState<ArtifactDiff | null>(null);
+  const [hunkDecisions, setHunkDecisions] = useState<Record<number, boolean>>({});
+  const [loadingDiff, setLoadingDiff] = useState(false);
+  const [diffError, setDiffError] = useState<string | null>(null);
+  const [diffNotice, setDiffNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setDraft(code);
+    setDiff(null);
+    setHunkDecisions({});
+    setDiffError(null);
+    setMode("view");
+  }, [title, code]);
 
   const handleCopy = async () => {
     try {
@@ -23,6 +70,73 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
     }
   };
 
+  const openDiffForProposed = async (proposed: string) => {
+    setLoadingDiff(true);
+    setDiffError(null);
+    setDiffNotice(null);
+    try {
+      const computed = await computeArtifactDiff(code, proposed);
+      setDraft(proposed);
+      setDiff(computed);
+      const initial: Record<number, boolean> = {};
+      for (const hunk of computed.hunks) {
+        initial[hunk.id] = true;
+      }
+      setHunkDecisions(initial);
+      setMode("diff");
+    } catch (err) {
+      setDiffError(err instanceof Error ? err.message : "Failed to compute diff");
+    } finally {
+      setLoadingDiff(false);
+    }
+  };
+
+  const handleSuggestPolish = () => {
+    const proposed = buildSuggestedPolish(code);
+    void openDiffForProposed(proposed);
+  };
+
+  const handleReviewDraftDiff = () => {
+    void openDiffForProposed(draft);
+  };
+
+  const handleSetHunkDecision = (hunkId: number, accept: boolean) => {
+    setHunkDecisions((prev) => ({ ...prev, [hunkId]: accept }));
+  };
+
+  const handleSetAllDecisions = (accept: boolean) => {
+    if (!diff) return;
+    const next: Record<number, boolean> = {};
+    for (const hunk of diff.hunks) {
+      next[hunk.id] = accept;
+    }
+    setHunkDecisions(next);
+  };
+
+  const handleApplyDecisions = async () => {
+    if (!diff) return;
+    setLoadingDiff(true);
+    setDiffError(null);
+    try {
+      const decisions: HunkDecision[] = diff.hunks.map((h) => ({
+        hunk_id: h.id,
+        accept: hunkDecisions[h.id] ?? false,
+      }));
+      const result = await applyArtifactDiffHunks(code, draft, decisions);
+      onUpdateCode?.(result.content);
+      setDraft(result.content);
+      setDiff(null);
+      setMode("view");
+      setDiffNotice(
+        `Applied ${result.accepted_hunks} accepted, ${result.rejected_hunks} rejected hunk${result.accepted_hunks + result.rejected_hunks === 1 ? "" : "s"}`
+      );
+    } catch (err) {
+      setDiffError(err instanceof Error ? err.message : "Failed to apply diff decisions");
+    } finally {
+      setLoadingDiff(false);
+    }
+  };
+
   return (
     <aside className="artifact-pane" data-testid="artifact-canvas" aria-label="Artifact Canvas">
       <div className="artifact-header">
@@ -31,6 +145,15 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
           <span className="artifact-title">{title}</span>
         </div>
         <div className="artifact-actions">
+          <button
+            type="button"
+            className="subtle-btn"
+            onClick={handleSuggestPolish}
+            disabled={loadingDiff}
+            data-testid="artifact-suggest-polish-btn"
+          >
+            Suggest Polish
+          </button>
           <button type="button" className="subtle-btn" onClick={handleCopy}>
             {copied ? "Copied" : "Copy"}
           </button>
@@ -45,9 +168,188 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
           </button>
         </div>
       </div>
-      <pre className="artifact-code">
-        <code>{code}</code>
-      </pre>
+
+      {/* Mode Switcher Toolbar: View / Edit / Review Diff */}
+      <div className="artifact-toolbar">
+        <div className="artifact-mode-tabs" role="tablist" aria-label="Artifact mode">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "view"}
+            className={`artifact-mode-tab ${mode === "view" ? "active" : ""}`}
+            onClick={() => setMode("view")}
+            data-testid="artifact-mode-view"
+          >
+            View
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "edit"}
+            className={`artifact-mode-tab ${mode === "edit" ? "active" : ""}`}
+            onClick={() => setMode("edit")}
+            data-testid="artifact-mode-edit"
+          >
+            Edit
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={mode === "diff"}
+            className={`artifact-mode-tab ${mode === "diff" ? "active" : ""}`}
+            onClick={handleReviewDraftDiff}
+            disabled={loadingDiff}
+            data-testid="artifact-mode-diff"
+          >
+            Review Diff
+          </button>
+        </div>
+        {mode === "edit" && (
+          <button
+            type="button"
+            className="primary-btn artifact-review-btn"
+            onClick={handleReviewDraftDiff}
+            disabled={loadingDiff}
+            data-testid="artifact-review-diff-btn"
+          >
+            Review Diff
+          </button>
+        )}
+      </div>
+
+      {diffNotice && (
+        <div className="artifact-diff-notice" data-testid="artifact-diff-notice">
+          {diffNotice}
+        </div>
+      )}
+
+      {diffError && (
+        <div className="artifact-diff-error" role="alert">
+          {diffError}
+        </div>
+      )}
+
+      {mode === "view" && (
+        <pre className="artifact-code" data-testid="artifact-code-view">
+          <code>{code}</code>
+        </pre>
+      )}
+
+      {mode === "edit" && (
+        <div className="artifact-edit-wrap">
+          <textarea
+            className="artifact-editor"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            spellCheck={false}
+            aria-label="Edit artifact draft"
+            data-testid="artifact-editor"
+          />
+        </div>
+      )}
+
+      {mode === "diff" && diff && (
+        <div className="artifact-diff-view" data-testid="artifact-diff-view">
+          <div className="diff-summary-bar">
+            <div className="diff-counts" data-testid="diff-summary">
+              <span className="diff-count-added">+{diff.added_lines}</span>
+              <span className="diff-count-removed">-{diff.removed_lines}</span>
+              <span className="diff-hunk-total">
+                {diff.hunks.length} hunk{diff.hunks.length === 1 ? "" : "s"}
+              </span>
+            </div>
+            <div className="diff-bulk-actions">
+              <button
+                type="button"
+                className="subtle-btn"
+                onClick={() => handleSetAllDecisions(true)}
+                disabled={!diff.has_changes}
+                data-testid="diff-accept-all-btn"
+              >
+                Accept All
+              </button>
+              <button
+                type="button"
+                className="subtle-btn"
+                onClick={() => handleSetAllDecisions(false)}
+                disabled={!diff.has_changes}
+                data-testid="diff-reject-all-btn"
+              >
+                Reject All
+              </button>
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={handleApplyDecisions}
+                disabled={loadingDiff || !diff.has_changes}
+                data-testid="diff-apply-btn"
+              >
+                Apply Decisions
+              </button>
+            </div>
+          </div>
+
+          {!diff.has_changes ? (
+            <div className="diff-empty-state" data-testid="diff-empty-state">
+              No differences between original and proposed draft.
+            </div>
+          ) : (
+            <div className="diff-hunks-list">
+              {diff.hunks.map((hunk) => {
+                const accepted = hunkDecisions[hunk.id] ?? false;
+                return (
+                  <div
+                    key={hunk.id}
+                    className={`diff-hunk-card ${accepted ? "accepted" : "rejected"}`}
+                    data-testid={`diff-hunk-${hunk.id}`}
+                  >
+                    <div className="diff-hunk-header">
+                      <span className="diff-hunk-range">
+                        @@ -{hunk.old_start},{hunk.old_count} +{hunk.new_start},{hunk.new_count} @@
+                      </span>
+                      <div className="diff-hunk-controls">
+                        <button
+                          type="button"
+                          className={`diff-decision-btn accept ${accepted ? "active" : ""}`}
+                          aria-pressed={accepted}
+                          onClick={() => handleSetHunkDecision(hunk.id, true)}
+                          data-testid={`diff-hunk-accept-${hunk.id}`}
+                        >
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          className={`diff-decision-btn reject ${!accepted ? "active" : ""}`}
+                          aria-pressed={!accepted}
+                          onClick={() => handleSetHunkDecision(hunk.id, false)}
+                          data-testid={`diff-hunk-reject-${hunk.id}`}
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    </div>
+                    <div className="diff-hunk-lines">
+                      {hunk.lines.map((line, idx) => (
+                        <div
+                          key={`${hunk.id}-${idx}`}
+                          className={`diff-line diff-line-${line.kind}`}
+                        >
+                          <span className="diff-ln">{line.old_line ?? ""}</span>
+                          <span className="diff-ln">{line.new_line ?? ""}</span>
+                          <span className="diff-prefix">
+                            {line.kind === "added" ? "+" : line.kind === "removed" ? "-" : " "}
+                          </span>
+                          <span className="diff-text">{line.text}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
     </aside>
   );
 };

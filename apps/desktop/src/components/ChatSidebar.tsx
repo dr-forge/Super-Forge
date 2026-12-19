@@ -32,6 +32,22 @@ function GearIcon() {
   );
 }
 
+function getSessionTypeMeta(session: ChatSessionItem): {
+  kind: "plan" | "branch" | "artifact" | "chat";
+  label: string;
+} {
+  if (session.messages.some((m) => m.planMode || Boolean(m.plan))) {
+    return { kind: "plan", label: "Plan session" };
+  }
+  if (session.branchName !== "main") {
+    return { kind: "branch", label: `Branched (${session.branchName})` };
+  }
+  if (session.messages.some((m) => Boolean(m.artifactCode))) {
+    return { kind: "artifact", label: "Contains artifact" };
+  }
+  return { kind: "chat", label: "Chat session" };
+}
+
 export function ChatSidebar({
   collapsed,
   onToggleCollapse,
@@ -55,10 +71,33 @@ export function ChatSidebar({
 }: ChatSidebarProps) {
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [recentsOpen, setRecentsOpen] = useState(true);
+  const [filterQuery, setFilterQuery] = useState("");
 
-  const pinnedProjects = projects.filter((p) => p.pinned);
-  const pinnedSessions = sessions.filter((s) => s.pinned);
-  const recentSessions = sessions.filter((s) => !s.pinned);
+  const normalizedFilter = filterQuery.trim().toLowerCase();
+
+  const matchesProject = (p: ProjectItem) => {
+    if (!normalizedFilter) return true;
+    return (
+      p.name.toLowerCase().includes(normalizedFilter) ||
+      p.path.toLowerCase().includes(normalizedFilter) ||
+      p.description.toLowerCase().includes(normalizedFilter)
+    );
+  };
+
+  const matchesSession = (s: ChatSessionItem) => {
+    if (!normalizedFilter) return true;
+    return (
+      s.title.toLowerCase().includes(normalizedFilter) ||
+      s.branchName.toLowerCase().includes(normalizedFilter) ||
+      s.messages.some((m) => m.content.toLowerCase().includes(normalizedFilter))
+    );
+  };
+
+  const pinnedProjects = projects.filter((p) => p.pinned && matchesProject(p));
+  const pinnedSessions = sessions.filter((s) => s.pinned && matchesSession(s));
+  const recentSessions = sessions.filter((s) => !s.pinned && matchesSession(s));
+  const totalFilteredMatches =
+    pinnedProjects.length + pinnedSessions.length + recentSessions.length;
 
   if (collapsed) {
     return (
@@ -220,115 +259,186 @@ export function ChatSidebar({
         </button>
       </nav>
 
+      {/* Inline zero-extra-click quick filter above Pinned/Recents */}
+      <div className="sidebar-filter-wrap">
+        <input
+          type="text"
+          className="sidebar-filter-input"
+          value={filterQuery}
+          onChange={(e) => setFilterQuery(e.target.value)}
+          placeholder="Filter chats..."
+          aria-label="Filter sidebar sessions"
+          data-testid="sidebar-filter-input"
+        />
+        {filterQuery.length > 0 && (
+          <button
+            type="button"
+            className="sidebar-filter-clear"
+            onClick={() => setFilterQuery("")}
+            aria-label="Clear sidebar filter"
+            title="Clear filter"
+            data-testid="sidebar-filter-clear"
+          >
+            ×
+          </button>
+        )}
+      </div>
+
       {/* Scrollable Pinned + Recents */}
       <div className="sidebar-scroll">
-        <div className="sidebar-group">
-          <button
-            type="button"
-            className="sidebar-group-toggle"
-            onClick={() => setPinnedOpen((v) => !v)}
-            data-testid="pinned-section-toggle"
-          >
-            <span>Pinned</span>
-            <span className="chevron">{pinnedOpen ? "⌄" : "›"}</span>
-          </button>
-          {pinnedOpen && (
-            <div className="sidebar-group-list" data-testid="pinned-list">
-              {pinnedProjects.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  className={`sidebar-list-item ${activeProjectId === p.id && activeView === "projects" ? "active" : ""}`}
-                  onClick={() => onSelectProject(p.id)}
-                >
-                  <span className="item-icon">▤</span>
-                  <span className="item-title">{p.name}</span>
-                </button>
-              ))}
-              {pinnedSessions.map((s) => (
-                <div
-                  key={s.id}
-                  className={`chat-list-item ${activeView === "chat" && s.id === activeSessionId ? "active" : ""}`}
-                  data-testid={`chat-item-${s.id}`}
-                >
-                  <button
-                    type="button"
-                    className="chat-list-select"
-                    onClick={() => onSelectSession(s.id)}
-                  >
-                    <span className="chat-list-title">{s.title}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="chat-list-action"
-                    onClick={() => onTogglePinSession(s.id)}
-                    title="Unpin"
-                    aria-label={`Unpin ${s.title}`}
-                  >
-                    ★
-                  </button>
-                </div>
-              ))}
-              {pinnedProjects.length === 0 && pinnedSessions.length === 0 && (
-                <div className="sidebar-empty-hint">Pin a chat or project</div>
-              )}
-            </div>
-          )}
-        </div>
-
-        <div className="sidebar-group">
-          <button
-            type="button"
-            className="sidebar-group-toggle"
-            onClick={() => setRecentsOpen((v) => !v)}
-            data-testid="recents-section-toggle"
-          >
-            <span>Recents</span>
-            <span className="chevron">{recentsOpen ? "⌄" : "›"}</span>
-          </button>
-          {recentsOpen && (
-            <div className="sidebar-group-list" data-testid="chat-list">
-              {recentSessions.map((s) => (
-                <div
-                  key={s.id}
-                  className={`chat-list-item ${activeView === "chat" && s.id === activeSessionId ? "active" : ""}`}
-                  data-testid={`chat-item-${s.id}`}
-                >
-                  <button
-                    type="button"
-                    className="chat-list-select"
-                    onClick={() => onSelectSession(s.id)}
-                  >
-                    <span className="chat-list-title">{s.title}</span>
-                    {s.branchName !== "main" && (
-                      <span className="chat-branch-pill">{s.branchName}</span>
-                    )}
-                  </button>
-                  <button
-                    type="button"
-                    className="chat-list-action"
-                    onClick={() => onTogglePinSession(s.id)}
-                    title="Pin chat"
-                    aria-label={`Pin ${s.title}`}
-                  >
-                    ☆
-                  </button>
-                  {sessions.length > 1 && (
+        {normalizedFilter && totalFilteredMatches === 0 ? (
+          <div className="sidebar-filter-empty" data-testid="sidebar-filter-empty">
+            No matching chats for &ldquo;{filterQuery.trim()}&rdquo;
+          </div>
+        ) : (
+          <>
+            <div className="sidebar-group">
+              <button
+                type="button"
+                className="sidebar-group-toggle"
+                onClick={() => setPinnedOpen((v) => !v)}
+                data-testid="pinned-section-toggle"
+              >
+                <span>Pinned</span>
+                <span className="chevron">{pinnedOpen ? "⌄" : "›"}</span>
+              </button>
+              {pinnedOpen && (
+                <div className="sidebar-group-list" data-testid="pinned-list">
+                  {pinnedProjects.map((p) => (
                     <button
+                      key={p.id}
                       type="button"
-                      className="chat-list-action"
-                      onClick={() => onDeleteSession(s.id)}
-                      aria-label={`Delete ${s.title}`}
-                      title="Delete chat"
+                      className={`sidebar-list-item ${activeProjectId === p.id && activeView === "projects" ? "active" : ""}`}
+                      onClick={() => onSelectProject(p.id)}
                     >
-                      ×
+                      <span
+                        className="sidebar-type-dot dot-project"
+                        aria-hidden="true"
+                        title="Pinned project"
+                        data-testid="project-type-dot"
+                      />
+                      <span className="item-title">{p.name}</span>
+                      <span className="sidebar-type-badge" aria-hidden="true">DIR</span>
                     </button>
+                  ))}
+                  {pinnedSessions.map((s) => {
+                    const typeMeta = getSessionTypeMeta(s);
+                    return (
+                      <div
+                        key={s.id}
+                        className={`chat-list-item ${activeView === "chat" && s.id === activeSessionId ? "active" : ""}`}
+                        data-testid={`chat-item-${s.id}`}
+                      >
+                        <span
+                          className={`sidebar-type-dot dot-${typeMeta.kind}`}
+                          aria-hidden="true"
+                          title={typeMeta.label}
+                          data-testid="session-type-dot"
+                        />
+                        <button
+                          type="button"
+                          className="chat-list-select"
+                          onClick={() => onSelectSession(s.id)}
+                        >
+                          <span className="chat-list-title">{s.title}</span>
+                        </button>
+                        <span
+                          className="chat-meta-pill"
+                          data-testid={`chat-msg-count-${s.id}`}
+                          title={`${s.messages.length} messages`}
+                        >
+                          {s.messages.length}
+                        </span>
+                        <button
+                          type="button"
+                          className="chat-list-action"
+                          onClick={() => onTogglePinSession(s.id)}
+                          title="Unpin"
+                          aria-label={`Unpin ${s.title}`}
+                        >
+                          ★
+                        </button>
+                      </div>
+                    );
+                  })}
+                  {pinnedProjects.length === 0 && pinnedSessions.length === 0 && !normalizedFilter && (
+                    <div className="sidebar-empty-hint">Pin a chat or project</div>
                   )}
                 </div>
-              ))}
+              )}
             </div>
-          )}
-        </div>
+
+            <div className="sidebar-group">
+              <button
+                type="button"
+                className="sidebar-group-toggle"
+                onClick={() => setRecentsOpen((v) => !v)}
+                data-testid="recents-section-toggle"
+              >
+                <span>Recents</span>
+                <span className="chevron">{recentsOpen ? "⌄" : "›"}</span>
+              </button>
+              {recentsOpen && (
+                <div className="sidebar-group-list" data-testid="chat-list">
+                  {recentSessions.map((s) => {
+                    const typeMeta = getSessionTypeMeta(s);
+                    return (
+                      <div
+                        key={s.id}
+                        className={`chat-list-item ${activeView === "chat" && s.id === activeSessionId ? "active" : ""}`}
+                        data-testid={`chat-item-${s.id}`}
+                      >
+                        <span
+                          className={`sidebar-type-dot dot-${typeMeta.kind}`}
+                          aria-hidden="true"
+                          title={typeMeta.label}
+                          data-testid="session-type-dot"
+                        />
+                        <button
+                          type="button"
+                          className="chat-list-select"
+                          onClick={() => onSelectSession(s.id)}
+                        >
+                          <span className="chat-list-title">{s.title}</span>
+                          {s.branchName !== "main" && (
+                            <span className="chat-branch-pill">{s.branchName}</span>
+                          )}
+                        </button>
+                        <span
+                          className="chat-meta-pill"
+                          data-testid={`chat-msg-count-${s.id}`}
+                          title={`${s.messages.length} messages`}
+                        >
+                          {s.messages.length}
+                        </span>
+                        <button
+                          type="button"
+                          className="chat-list-action"
+                          onClick={() => onTogglePinSession(s.id)}
+                          title="Pin chat"
+                          aria-label={`Pin ${s.title}`}
+                        >
+                          ☆
+                        </button>
+                        {sessions.length > 1 && (
+                          <button
+                            type="button"
+                            className="chat-list-action"
+                            onClick={() => onDeleteSession(s.id)}
+                            aria-label={`Delete ${s.title}`}
+                            title="Delete chat"
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       {/* Bottom-left corner: Gear-only Settings icon */}

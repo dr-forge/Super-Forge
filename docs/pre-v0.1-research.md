@@ -116,3 +116,16 @@
    - Users rely on fast, keyboard-driven search across previous chat history to jump directly back into prior context without scrolling sidebar lists.
    - Source: [Claude Help Center — Use Claude's chat search and memory to build on previous context](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context)
    - **Super Forge response**: Fixed `CommandPalette` (`Ctrl/Cmd+K`) to support full keyboard navigation (`ArrowUp`, `ArrowDown`, `Enter`, `Escape`) and upgraded it to search **all** chat sessions by both title and full message body with inline excerpt previews.
+
+## Hourly Sprint Pass 5 (Dec 18, 2026 — 7:00 PM PST)
+
+### Inline Before/After Diff Review in Canvas/Artifact Editing
+- **Source**: [The Prompt Layer (May 17, 2026) — Claude Projects vs. ChatGPT Canvas: Which AI Writing Tool Actually Delivers?](https://thepromptlayer.com/blog/claude-projects-vs-chatgpt-canvas-2026)
+- **Finding**: Users praise ChatGPT Canvas's granular inline before/after suggestion UX where you can reject a specific change without losing surrounding context, while criticizing silent rewrites of untouched paragraphs.
+- **Super Forge action**: Shipped end-to-end **Inline Artifact Diff Review & Per-Hunk Accept/Reject** (`sf-core::diff` LCS hunk diff engine, `/api/diff/compute` & `/api/diff/apply` endpoints, Tauri IPC commands `compute_artifact_diff` / `apply_artifact_diff_hunks`, and View / Edit / Review Diff modes with per-hunk Accept/Reject toggles in `ArtifactCanvas`).
+
+### Sidebar Visual Hierarchy & Zero-Extra-Click Scannability
+- **Source**: [r/ClaudeAI (Oct 17, 2026) — Claude Desktop’s new UI: less control, more clicks, pointless animations](https://www.reddit.com/r/ClaudeAI/comments/1x84ue1/claude_desktops_new_ui_less_control_more_clicks/)
+- **Source**: [XDA Developers (Dec 16, 2026) — I gave Claude Code, Codex, and Antigravity the ugliest app I've ever built, and only one made it pretty](https://www.xda-developers.com/gave-claude-code-codex-antigravity-ugliest-app-ive-ever-built-only-one-made-it-pretty/)
+- **Finding**: Users dislike sidebars that devolve into a wall of tiny identical gray labels and complain about cluttered top bars and nested menus that add clicks.
+- **Super Forge action**: Refined `ChatSidebar` with distinct color-coded mode/type dots (plan, branch, artifact, project, standard chat), compact message-count metadata pills, and an inline zero-extra-click quick-filter input directly above Pinned/Recents with clear button and empty state, while preserving the Claude Desktop ergonomic layout, bottom-left gear icon Settings button, dark/light tokens, and 16-bit Silkscreen header.

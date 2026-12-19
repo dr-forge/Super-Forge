@@ -1,5 +1,8 @@
 import {
+  ArtifactDiff,
   CatalogSlot,
+  DiffApplyResult,
+  HunkDecision,
   ExecutionPlan,
   HardwareProfile,
   McpPluginItem,
@@ -415,4 +418,31 @@ export async function parseExecutionPlan(
     read_only: true,
     status: "draft",
   };
+}
+
+export async function computeArtifactDiff(
+  original: string,
+  proposed: string
+): Promise<ArtifactDiff> {
+  const res = await fetch(`${MOCK_BASE}/api/diff/compute`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ original, proposed }),
+  });
+  if (!res.ok) throw new Error(`Diff compute failed: ${res.status}`);
+  return (await res.json()) as ArtifactDiff;
+}
+
+export async function applyArtifactDiffHunks(
+  original: string,
+  proposed: string,
+  decisions: HunkDecision[]
+): Promise<DiffApplyResult> {
+  const res = await fetch(`${MOCK_BASE}/api/diff/apply`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ original, proposed, decisions }),
+  });
+  if (!res.ok) throw new Error(`Diff apply failed: ${res.status}`);
+  return (await res.json()) as DiffApplyResult;
 }

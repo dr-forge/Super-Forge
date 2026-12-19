@@ -5,9 +5,9 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sf_core::{
-    effective_max_output_tokens, evaluate_routine_prompt_safety,
+    apply_hunk_decisions, compute_line_diff, effective_max_output_tokens, evaluate_routine_prompt_safety,
     parse_plan_markdown as core_parse_plan_markdown,
-    plan_checkpoint_rewind as core_plan_checkpoint_rewind, CapabilityGate, ExecutionPlan,
+    plan_checkpoint_rewind as core_plan_checkpoint_rewind, ArtifactDiff, CapabilityGate, ExecutionPlan, HunkDecision,
     FeatureKind, GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting,
     RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy, ScheduledRoutine,
 };
@@ -103,6 +103,20 @@ fn parse_execution_plan(markdown: String, fallback_title: Option<String>) -> Exe
     core_parse_plan_markdown(&markdown, fallback_title.as_deref().unwrap_or("Implementation Plan"))
 }
 
+#[tauri::command]
+fn compute_artifact_diff(original: String, proposed: String) -> ArtifactDiff {
+    compute_line_diff(&original, &proposed)
+}
+
+#[tauri::command]
+fn apply_artifact_diff_hunks(
+    original: String,
+    proposed: String,
+    decisions: Vec<HunkDecision>,
+) -> String {
+    apply_hunk_decisions(&original, &proposed, &decisions)
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -116,7 +130,9 @@ fn main() {
             resolve_reasoning_effort,
             resolve_token_budget,
             plan_checkpoint_rewind,
-            parse_execution_plan
+            parse_execution_plan,
+            compute_artifact_diff,
+            apply_artifact_diff_hunks
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

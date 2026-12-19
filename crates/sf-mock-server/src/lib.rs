@@ -19,7 +19,7 @@ use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sf_core::{
     default_mcp_plugins, effective_max_output_tokens, evaluate_routine_prompt_safety,
-    parse_plan_markdown, plan_checkpoint_rewind, ExecutionPlan, ReasoningEffort,
+    apply_hunk_decisions, compute_line_diff, parse_plan_markdown, ArtifactDiff, HunkDecision, plan_checkpoint_rewind, ExecutionPlan, ReasoningEffort,
     ReasoningEffortSetting, RestoreScope, RewindReport, RoutineArtifact, RoutineCadence,
     RoutineRegistry, RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, WorkspaceRules,
 };
@@ -81,6 +81,8 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/decision/route", post(api_decision_route))
         .route("/api/sessions/rewind-preview", post(api_rewind_preview))
         .route("/api/plan/parse", post(api_plan_parse))
+        .route("/api/diff/compute", post(api_diff_compute))
+        .route("/api/diff/apply", post(api_diff_apply))
         .route("/api/workspace/rules", get(api_workspace_rules))
         .layer(cors)
         .with_state(state)
@@ -756,6 +758,45 @@ async fn api_plan_parse(Json(req): Json<PlanParseReq>) -> Json<ExecutionPlan> {
     Json(parse_plan_markdown(&req.markdown, fallback))
 }
 
+#[derive(Deserialize)]
+struct DiffComputeReq {
+    original: String,
+    proposed: String,
+}
+
+async fn api_diff_compute(Json(req): Json<DiffComputeReq>) -> Json<ArtifactDiff> {
+    Json(compute_line_diff(&req.original, &req.proposed))
+}
+
+#[derive(Deserialize)]
+struct DiffApplyReq {
+    original: String,
+    proposed: String,
+    decisions: Vec<HunkDecision>,
+}
+
+#[derive(Serialize)]
+struct DiffApplyResp {
+    content: String,
+    accepted_hunks: usize,
+    rejected_hunks: usize,
+}
+
+async fn api_diff_apply(Json(req): Json<DiffApplyReq>) -> Json<DiffApplyResp> {
+    let diff = compute_line_diff(&req.original, &req.proposed);
+    let total_hunks = diff.hunks.len();
+    let accepted_hunks = (0..total_hunks)
+        .filter(|id| req.decisions.iter().any(|d| d.hunk_id == *id && d.accept))
+        .count();
+    let rejected_hunks = total_hunks.saturating_sub(accepted_hunks);
+    let content = apply_hunk_decisions(&req.original, &req.proposed, &req.decisions);
+    Json(DiffApplyResp {
+        content,
+        accepted_hunks,
+        rejected_hunks,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1188,5 +1229,55 @@ mod tests {
         assert!(parsed.read_only);
         assert_eq!(parsed.steps.len(), 4);
         assert!(!parsed.risks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn artifact_diff_compute_and_apply_endpoints_work_end_to_end() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let original = "title: draft\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nstatus: wip";
+        let proposed = "title: final\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nstatus: ready";
+
+        let diff: ArtifactDiff = client
+            .post(format!("{base_url}/api/diff/compute"))
+            .json(&serde_json::json!({
+                "original": original,
+                "proposed": proposed
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        assert!(diff.has_changes);
+        assert_eq!(diff.hunks.len(), 2);
+        assert_eq!(diff.added_lines, 2);
+        assert_eq!(diff.removed_lines, 2);
+
+        let applied: serde_json::Value = client
+            .post(format!("{base_url}/api/diff/apply"))
+            .json(&serde_json::json!({
+                "original": original,
+                "proposed": proposed,
+                "decisions": [
+                    { "hunk_id": 0, "accept": true },
+                    { "hunk_id": 1, "accept": false }
+                ]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        assert_eq!(applied["accepted_hunks"], 1);
+        assert_eq!(applied["rejected_hunks"], 1);
+        let content = applied["content"].as_str().unwrap();
+        assert!(content.starts_with("title: final"));
+        assert!(content.ends_with("status: wip"));
     }
 }

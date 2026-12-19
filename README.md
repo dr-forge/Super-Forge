@@ -26,6 +26,9 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] Local runtime adapters (`LocalRuntimeManager` for Ollama & `llama.cpp`) and SSE streaming chat with `AbortController` cancel & EOF flush
 - [x] Local **Scheduled Routines** engine (inspired by Claude Routines & Codex Automations) with Decision Model safety review, run history, and Artifact Canvas report generation
 - [x] End-to-end **4-Level Reasoning Effort Control** (`Auto`, `Low`, `Medium`, `High`, `Extra High`) with `DecisionEngine` complexity routing, `/v1/chat/completions` & `/api/decision/route` support, Tauri command bridge, and per-reply effort telemetry
+- [x] End-to-end **Inline Artifact Diff Review & Per-Hunk Accept/Reject** (`sf-core::diff` LCS hunk diff engine, `/api/diff/compute` & `/api/diff/apply` endpoints, Tauri IPC commands `compute_artifact_diff` / `apply_artifact_diff_hunks`, and `ArtifactCanvas` View / Edit / Review Diff modes with one-click Suggest Polish, per-hunk Accept/Reject toggles, Accept All / Reject All, and selective apply)
+- [x] **Sidebar Visual Hierarchy & Zero-Extra-Click Quick-Filter** (color-coded project/plan/branch/artifact/chat dots, message-count metadata pills, and inline sidebar quick-filter with clear button & empty state)
+- [x] **Resumable Downloader 416 Recovery** (`sf-models::downloader` validates `Content-Range` on HTTP 416 and 206 responses and discards stale/oversized `.part` files to restart cleanly from byte 0)
 - [x] End-to-end **Read-Only Plan Mode & Interactive Plan-to-Execute Workflow** (inline `Plan` footer toggle, `/plan` slash command, Auto->High effort floor, structured `ExecutionPlan` parser in `sf-core`, interactive checklist Plan Card with Scope & Guardrails, Artifact export, and one-click **Approve & Execute Plan**) + keyboard-first full-history **Command Palette** (`Ctrl/Cmd+K`, `↑/↓/Enter/Esc`, message-body search)
 - [x] End-to-end **Interactive Checkpoint & Rewind Timeline** (auto-checkpoints before every prompt + manual checkpoints, selectable restore scope `Conversation + Artifact` vs `Conversation only`, transparent external-scope disclosure, and clean later-checkpoint pruning) across `sf-core`, `sf-mock-server`, `src-tauri`, and the desktop `RewindDrawer`
 - [x] Live **Context Window Budget Meter** (`{tokens} tok · {pct}% ctx`) + `/compact` mid-task thread summarization & session-scoped project sync preserving reasoning effort and persistent mode
@@ -34,8 +37,8 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] Native Linux Tauri v2 release desktop binary (`apps/desktop/src-tauri/target/release/super-forge-desktop`) with embedded frontend & Silkscreen font assets + release workspace binary (`target/release/sf-mock-server`)
 - [x] Pre-v0.1 closed-source harness research (`docs/pre-v0.1-research.md`)
 - [x] GitHub Actions CI workflow (`.github/workflows/ci.yml`)
-- [x] Automated Rust test suite: **55 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [x] Headless Playwright E2E UI test suite: **11 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] Automated Rust test suite: **62 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **13 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 

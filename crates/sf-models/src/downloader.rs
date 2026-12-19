@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt;
-use reqwest::header::{CONTENT_LENGTH, RANGE};
+use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, RANGE};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -46,6 +46,25 @@ impl Default for ResumableDownloader {
     }
 }
 
+/// Parses the complete-length from a Content-Range header such as
+/// `bytes */1024` or `bytes 0-511/1024`.
+fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let (_, total_str) = header_val.trim().rsplit_once('/')?;
+    if total_str == "*" {
+        return None;
+    }
+    total_str.trim().parse::<u64>().ok()
+}
+
+/// Parses the start byte offset from a Content-Range header such as
+/// `bytes 16-50/51`.
+fn parse_content_range_start(header_val: &str) -> Option<u64> {
+    let rest = header_val.trim().strip_prefix("bytes ")?;
+    let (range_part, _) = rest.split_once('/')?;
+    let (start_str, _) = range_part.split_once('-')?;
+    start_str.trim().parse::<u64>().ok()
+}
+
 impl ResumableDownloader {
     pub fn new() -> Self {
         Self {
@@ -78,22 +97,43 @@ impl ResumableDownloader {
             req = req.header(RANGE, format!("bytes={}-", existing_bytes));
         }
 
-        let resp = req.send().await?;
+        let mut resp = req.send().await?;
         let status = resp.status();
 
         let (mut downloaded_bytes, resumed_from_bytes, append_mode, total_bytes) = match status {
             StatusCode::PARTIAL_CONTENT => {
-                let remaining = resp
+                let range_start_mismatch = resp
                     .headers()
-                    .get(CONTENT_LENGTH)
+                    .get(CONTENT_RANGE)
                     .and_then(|v| v.to_str().ok())
-                    .and_then(|s| s.parse::<u64>().ok());
-                (
-                    existing_bytes,
-                    existing_bytes,
-                    true,
-                    remaining.map(|r| existing_bytes + r),
-                )
+                    .and_then(parse_content_range_start)
+                    .is_some_and(|start| start != existing_bytes);
+
+                if range_start_mismatch {
+                    let _ = fs::remove_file(&part_path).await;
+                    resp = self.client.get(url).send().await?;
+                    if resp.status() != StatusCode::OK {
+                        return Err(DownloadError::UnexpectedStatus(resp.status()));
+                    }
+                    let total = resp
+                        .headers()
+                        .get(CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok());
+                    (0, 0, false, total)
+                } else {
+                    let remaining = resp
+                        .headers()
+                        .get(CONTENT_LENGTH)
+                        .and_then(|v| v.to_str().ok())
+                        .and_then(|s| s.parse::<u64>().ok());
+                    (
+                        existing_bytes,
+                        existing_bytes,
+                        true,
+                        remaining.map(|r| existing_bytes + r),
+                    )
+                }
             }
             StatusCode::OK => {
                 let total = resp
@@ -104,24 +144,47 @@ impl ResumableDownloader {
                 (0, 0, false, total)
             }
             StatusCode::RANGE_NOT_SATISFIABLE if existing_bytes > 0 => {
-                // Assume part file already contains all bytes; proceed to verify checksum.
-                let sha256 = compute_file_sha256(&part_path).await?;
-                if let Some(expected) = expected_sha256 {
-                    if !sha256.eq_ignore_ascii_case(expected) {
-                        let _ = fs::remove_file(&part_path).await;
-                        return Err(DownloadError::ChecksumMismatch {
-                            expected: expected.to_string(),
-                            actual: sha256,
+                let remote_total = resp
+                    .headers()
+                    .get(CONTENT_RANGE)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(parse_content_range_total);
+
+                // Only accept the existing .part file as already complete when the server's
+                // Content-Range confirms the exact length (or an expected SHA-256 matches).
+                let can_reuse_part = match remote_total {
+                    Some(total) => total == existing_bytes,
+                    None => expected_sha256.is_some(),
+                };
+
+                if can_reuse_part {
+                    let sha256 = compute_file_sha256(&part_path).await?;
+                    let checksum_ok = expected_sha256
+                        .map(|expected| sha256.eq_ignore_ascii_case(expected))
+                        .unwrap_or(true);
+                    if checksum_ok {
+                        fs::rename(&part_path, dest_path).await?;
+                        return Ok(DownloadResult {
+                            path: dest_path.to_path_buf(),
+                            total_bytes: existing_bytes,
+                            sha256,
+                            resumed: true,
                         });
                     }
                 }
-                fs::rename(&part_path, dest_path).await?;
-                return Ok(DownloadResult {
-                    path: dest_path.to_path_buf(),
-                    total_bytes: existing_bytes,
-                    sha256,
-                    resumed: true,
-                });
+
+                // Stale, oversized, or corrupted .part file: discard and restart from byte 0.
+                let _ = fs::remove_file(&part_path).await;
+                resp = self.client.get(url).send().await?;
+                if resp.status() != StatusCode::OK {
+                    return Err(DownloadError::UnexpectedStatus(resp.status()));
+                }
+                let total = resp
+                    .headers()
+                    .get(CONTENT_LENGTH)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok());
+                (0, 0, false, total)
             }
             other => return Err(DownloadError::UnexpectedStatus(other)),
         };
@@ -219,6 +282,7 @@ mod tests {
                     if start >= payload.len() {
                         return Response::builder()
                             .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                            .header(header::CONTENT_RANGE, format!("bytes */{}", payload.len()))
                             .body(Body::empty())
                             .unwrap();
                     }
@@ -226,6 +290,15 @@ mod tests {
                     return Response::builder()
                         .status(StatusCode::PARTIAL_CONTENT)
                         .header(header::CONTENT_LENGTH, slice.len())
+                        .header(
+                            header::CONTENT_RANGE,
+                            format!(
+                                "bytes {}-{}/{}",
+                                start,
+                                payload.len().saturating_sub(1),
+                                payload.len()
+                            ),
+                        )
                         .body(Body::from(slice))
                         .unwrap();
                 }
@@ -292,6 +365,68 @@ mod tests {
             .expect_err("expected checksum mismatch");
         assert!(matches!(err, DownloadError::ChecksumMismatch { .. }));
         assert!(!bad_dest.exists());
+
+        let _ = fs::remove_dir_all(&tmp_dir).await;
+    }
+
+    #[tokio::test]
+    async fn recovers_from_416_stale_oversized_part_file_without_corrupting_output() {
+        let payload = Bytes::from_static(b"super-forge-model-weights-0123456789abcdef-verified");
+        let expected_sha = {
+            let mut h = Sha256::new();
+            h.update(&payload);
+            h.finalize().iter().map(|b| format!("{:02x}", b)).collect::<String>()
+        };
+        let url = spawn_test_server(payload.clone()).await;
+
+        let tmp_dir = std::env::temp_dir().join(format!("sf-dl-416-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir).await;
+        fs::create_dir_all(&tmp_dir).await.unwrap();
+
+        let downloader = ResumableDownloader::new();
+
+        // Case 1: Stale oversized .part file with NO expected_sha256.
+        // Previously, 416 blindly renamed the stale oversized .part file to dest.
+        let dest_no_sha = tmp_dir.join("stale-no-sha.gguf");
+        let part_no_sha = PathBuf::from(format!("{}.part", dest_no_sha.display()));
+        let stale_bytes = vec![b'X'; payload.len() + 64];
+        fs::write(&part_no_sha, &stale_bytes).await.unwrap();
+
+        let res1 = downloader
+            .download(&url, &dest_no_sha, None, |_| {})
+            .await
+            .expect("should discard stale oversized .part and download fresh");
+        assert!(!res1.resumed, "fresh restart after 416 must not report resumed");
+        assert_eq!(res1.total_bytes, payload.len() as u64);
+        assert_eq!(fs::read(&dest_no_sha).await.unwrap(), payload.as_ref());
+        assert!(!part_no_sha.exists());
+
+        // Case 2: Stale oversized .part file WITH expected_sha256.
+        // Previously, 416 immediately failed with ChecksumMismatch instead of restarting fresh.
+        let dest_with_sha = tmp_dir.join("stale-with-sha.gguf");
+        let part_with_sha = PathBuf::from(format!("{}.part", dest_with_sha.display()));
+        fs::write(&part_with_sha, &stale_bytes).await.unwrap();
+
+        let res2 = downloader
+            .download(&url, &dest_with_sha, Some(&expected_sha), |_| {})
+            .await
+            .expect("should discard stale .part and succeed with matching sha256");
+        assert!(!res2.resumed);
+        assert_eq!(res2.sha256, expected_sha);
+        assert_eq!(fs::read(&dest_with_sha).await.unwrap(), payload.as_ref());
+
+        // Case 3: Legitimate already-complete .part file (exact length + valid Content-Range).
+        let dest_complete = tmp_dir.join("already-complete.gguf");
+        let part_complete = PathBuf::from(format!("{}.part", dest_complete.display()));
+        fs::write(&part_complete, &payload).await.unwrap();
+
+        let res3 = downloader
+            .download(&url, &dest_complete, Some(&expected_sha), |_| {})
+            .await
+            .expect("exact-length complete .part should finalize cleanly");
+        assert!(res3.resumed);
+        assert_eq!(res3.total_bytes, payload.len() as u64);
+        assert_eq!(fs::read(&dest_complete).await.unwrap(), payload.as_ref());
 
         let _ = fs::remove_dir_all(&tmp_dir).await;
     }
