@@ -4,6 +4,7 @@ pub mod diff;
 pub mod gating;
 pub mod hooks;
 pub mod rag;
+pub mod research;
 pub mod plan;
 pub mod queue;
 pub mod review;

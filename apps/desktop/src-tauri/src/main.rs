@@ -651,6 +651,141 @@ fn resolve_workspace_context(
     state.resolve(&request)
 }
 
+
+fn effective_research_sources(
+    sources: &[sf_core::research::ResearchSourceKind],
+    temporary_chat: bool,
+) -> Vec<sf_core::research::ResearchSourceKind> {
+    use sf_core::research::ResearchSourceKind;
+    let base: Vec<ResearchSourceKind> = if sources.is_empty() {
+        ResearchSourceKind::ALL.to_vec()
+    } else {
+        sources.to_vec()
+    };
+    let mut out: Vec<ResearchSourceKind> = Vec::new();
+    for s in base {
+        if temporary_chat && s.is_persistent() {
+            continue;
+        }
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+#[tauri::command]
+fn plan_deep_research(
+    request: sf_core::research::ResearchPlanRequest,
+) -> Result<sf_core::research::ResearchPlan, String> {
+    let sources = effective_research_sources(&request.sources, request.temporary_chat);
+    if sources.is_empty() {
+        return Err(
+            "Temporary chats suppress Knowledge Base and Agent Memory; select Workspace Files or Active Session".into(),
+        );
+    }
+    let mut plan = sf_core::research::plan_research(&request.topic, &sources)?;
+    plan.sources = sources;
+    Ok(plan)
+}
+
+#[tauri::command]
+fn run_deep_research(
+    rag: tauri::State<'_, Mutex<RagStore>>,
+    workspace: tauri::State<'_, WorkspaceIndex>,
+    ledger: tauri::State<'_, Mutex<UsageLedger>>,
+    request: sf_core::research::ResearchRunRequest,
+) -> Result<sf_core::research::ResearchReport, String> {
+    use sf_core::research::{ResearchCorpus, ResearchSourceKind};
+    let mut plan = request.plan.ok_or_else(|| "Missing research plan".to_string())?;
+    plan.sources = effective_research_sources(&plan.sources, request.temporary_chat);
+    if plan.sources.is_empty() {
+        return Err(
+            "Temporary chats suppress Knowledge Base and Agent Memory; select Workspace Files or Active Session".into(),
+        );
+    }
+
+    let mut corpus = ResearchCorpus::default();
+    if plan.sources.contains(&ResearchSourceKind::WorkspaceFiles) {
+        for f in workspace.files() {
+            let chunks = sf_core::chunk_document(&f.path, &f.path, &f.content);
+            let single = chunks.len() == 1;
+            for chunk in chunks {
+                let label = if single {
+                    f.path.clone()
+                } else {
+                    format!("{}#c{}", f.path, chunk.chunk_index)
+                };
+                corpus.push(ResearchSourceKind::WorkspaceFiles, label, chunk.text);
+            }
+        }
+    }
+    if plan.sources.contains(&ResearchSourceKind::KnowledgeBase) {
+        let store = rag.lock().unwrap();
+        for doc in store.list_documents(None) {
+            if !doc.enabled {
+                continue;
+            }
+            for chunk in store.get_chunks(&doc.id) {
+                corpus.push(
+                    ResearchSourceKind::KnowledgeBase,
+                    format!("{} {}", doc.title, chunk.citation_id),
+                    chunk.text,
+                );
+            }
+        }
+    }
+    if plan.sources.contains(&ResearchSourceKind::AgentMemory) {
+        let memories = request
+            .memory_entries
+            .unwrap_or_else(|| MemoryStore::with_defaults().entries().to_vec());
+        for m in memories.into_iter().filter(|m| m.enabled) {
+            corpus.push(
+                ResearchSourceKind::AgentMemory,
+                format!("Memory: {}", m.title),
+                m.content,
+            );
+        }
+    }
+    if plan.sources.contains(&ResearchSourceKind::ActiveSession) {
+        for (i, msg) in request.session_messages.iter().enumerate() {
+            let role = if msg.role.trim().is_empty() {
+                "message".to_string()
+            } else {
+                msg.role.trim().to_string()
+            };
+            corpus.push(
+                ResearchSourceKind::ActiveSession,
+                format!("Active session · {role} #{}", i + 1),
+                msg.content.clone(),
+            );
+        }
+    }
+
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let report = sf_core::research::execute_research(&plan, &corpus, now_ms)?;
+    let completion_tokens = report
+        .sections
+        .iter()
+        .map(|s| sf_core::research::estimate_research_tokens(&s.findings))
+        .sum::<usize>();
+    if let Ok(mut guard) = ledger.lock() {
+        let _ = guard.record(RecordUsageInput {
+            session_id: "deep-research".into(),
+            model_id: "sf-local-research".into(),
+            source: UsageSource::DeepResearch,
+            prompt_tokens: plan.estimated_tokens,
+            completion_tokens,
+            latency_ms: 0,
+            timestamp_ms: now_ms,
+        });
+    }
+    Ok(report)
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(PromptQueue::new()))
@@ -719,7 +854,9 @@ fn main() {
             build_rag_context,
             export_rag_documents,
             search_workspace_files,
-            resolve_workspace_context
+            resolve_workspace_context,
+            plan_deep_research,
+            run_deep_research
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

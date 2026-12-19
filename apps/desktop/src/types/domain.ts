@@ -494,7 +494,7 @@ export interface PromptQueueSnapshot {
   paused: boolean;
 }
 
-export type UsageSource = "chat" | "compare" | "sub_agent" | "routine";
+export type UsageSource = "chat" | "compare" | "sub_agent" | "routine" | "deep_research";
 export type BudgetStatus = "healthy" | "warning" | "exceeded";
 
 export interface UsageEvent {
@@ -527,6 +527,9 @@ export interface SourceUsageBreakdown {
   requests: number;
   total_tokens: number;
   cost_usd: number;
+  local_requests?: number;
+  cloud_requests?: number;
+  savings_usd?: number;
 }
 
 export interface UsageSummary {
@@ -898,4 +901,52 @@ export interface ResolvedContextBlock {
   token_budget: number;
   total_tokens: number;
   truncated: boolean;
+}
+
+// Local-first Deep Research Studio (/research)
+export type ResearchSourceKind = "workspace_files" | "knowledge_base" | "agent_memory" | "active_session";
+
+export interface ResearchStep {
+  id: string;
+  title: string;
+  query: string;
+  enabled: boolean;
+}
+
+export interface ResearchPlan {
+  topic: string;
+  sources: ResearchSourceKind[];
+  steps: ResearchStep[];
+  estimated_tokens: number;
+}
+
+export interface ResearchCitation {
+  id: string;
+  source_kind: ResearchSourceKind;
+  source_label: string;
+  excerpt: string;
+  score: number;
+}
+
+export interface ResearchSection {
+  step_id: string;
+  heading: string;
+  findings: string;
+  citation_ids: string[];
+}
+
+export interface ResearchReport {
+  id: string;
+  topic: string;
+  created_at: number;
+  sources_scanned: number;
+  citations: ResearchCitation[];
+  sections: ResearchSection[];
+  markdown: string;
+  token_estimate: number;
+}
+
+export interface ResearchSessionMessage {
+  role: string;
+  content: string;
 }

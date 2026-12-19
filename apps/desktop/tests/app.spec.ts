@@ -2207,4 +2207,143 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(receipt).toContainText("@SUPERFORGE.md · path only");
     await expect(page.getByTestId("messages-list")).not.toContainText("Prefer small, focused changes");
   });
+
+  test("Bugfix regression: @ context resolve keeps the whole block within the token budget", async ({ request }) => {
+    for (const budget of [100, 150, 400, 1200]) {
+      for (const mode of ["inline", "path_only"]) {
+        const res = await request.post("http://127.0.0.1:4177/api/workspace/context/resolve", {
+          data: {
+            paths: ["README.md", "SUPERFORGE.md", "docs/architecture.md", "missing/file.rs"],
+            mode,
+            token_budget: budget,
+          },
+        });
+        expect(res.ok()).toBeTruthy();
+        const block = await res.json();
+        expect(block.token_budget).toBe(budget);
+        expect(block.total_tokens, mode + " budget " + budget).toBeLessThanOrEqual(budget);
+      }
+    }
+    const truncated = await request.post("http://127.0.0.1:4177/api/workspace/context/resolve", {
+      data: { paths: ["docs/architecture.md"], mode: "inline", token_budget: 400 },
+    });
+    const block = await truncated.json();
+    expect(block.items[0].status).toBe("truncated");
+    expect(block.markdown).toContain("Section 1");
+  });
+
+  test("Usage Ledger tweak: By Workflow breakdown shows calls, tokens, and local $0 vs cloud per workflow", async ({
+    page,
+    request,
+  }) => {
+    await request.delete("http://127.0.0.1:4177/api/usage");
+    await request.post("http://127.0.0.1:4177/api/usage/record", {
+      data: { session_id: "wf-chat", model_id: "qwen2.5-coder-7b-q4", source: "chat", prompt_tokens: 300, completion_tokens: 200 },
+    });
+    await request.post("http://127.0.0.1:4177/api/usage/record", {
+      data: { session_id: "wf-review", model_id: "gpt-4o", source: "compare", prompt_tokens: 120, completion_tokens: 80 },
+    });
+    const planRes = await request.post("http://127.0.0.1:4177/api/research/plan", {
+      data: { topic: "Rust core Tauri IPC", sources: ["workspace_files"] },
+    });
+    const plan = await planRes.json();
+    await request.post("http://127.0.0.1:4177/api/research/run", { data: { plan } });
+
+    await page.goto("/");
+    const input = page.getByTestId("prompt-input");
+    await input.fill("/usage");
+    await input.press("Enter");
+    const breakdown = page.getByTestId("usage-workflow-breakdown");
+    await expect(breakdown).toBeVisible();
+
+    const chat = page.getByTestId("usage-workflow-chat");
+    await expect(chat).toContainText("Chat");
+    await expect(chat).toContainText("1 call");
+    await expect(chat).toContainText("500 tok");
+    await expect(chat).toContainText("1 local $0");
+
+    const review = page.getByTestId("usage-workflow-compare");
+    await expect(review).toContainText("Compare & Cross-Model Review");
+    await expect(review).toContainText("1 cloud");
+
+    const research = page.getByTestId("usage-workflow-deep_research");
+    await expect(research).toContainText("Deep Research");
+    await expect(research).toContainText("1 local $0");
+
+    await request.delete("http://127.0.0.1:4177/api/usage");
+  });
+
+  test("Deep Research Studio (/research): editable plan, cited report, citation pills, and Artifact Canvas handoff", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    const input = page.getByTestId("prompt-input");
+    await input.fill("/research How does the desktop shell talk to the Rust core?");
+    await input.press("Enter");
+
+    const drawer = page.getByTestId("research-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId("research-topic-input")).toHaveValue(
+      "How does the desktop shell talk to the Rust core?"
+    );
+    await expect(page.getByTestId("research-source-workspace_files")).toBeChecked();
+    await page.getByTestId("research-generate-plan-btn").click();
+
+    const planView = page.getByTestId("research-plan-view");
+    await expect(planView).toBeVisible();
+    await expect(planView.getByTestId("research-step-0")).toBeVisible();
+    await expect(planView.getByTestId("research-step-3")).toBeVisible();
+
+    // Edit a step inline, disable one step, and add a custom step.
+    await page.getByTestId("research-step-title-0").fill("Architecture overview");
+    await page.getByTestId("research-step-query-0").fill("desktop shell Tauri IPC Rust core");
+    await page.getByTestId("research-step-toggle-3").uncheck();
+    await page.getByTestId("research-add-step-btn").click();
+    await expect(planView.getByTestId("research-step-4")).toBeVisible();
+    await page.getByTestId("research-step-title-4").fill("Local runtime discovery");
+    await page.getByTestId("research-step-query-4").fill("Ollama llama.cpp runtime health");
+
+    await page.getByTestId("research-run-btn").click();
+    const reportView = page.getByTestId("research-report-view");
+    await expect(reportView).toBeVisible();
+    await expect(page.getByTestId("research-stat-steps")).toHaveText("4");
+    await expect(page.getByTestId("research-section-0")).toContainText("Architecture overview");
+    await expect(reportView).toContainText("Local runtime discovery");
+    await expect(reportView).not.toContainText("Recommendations & next steps");
+    const citations = Number(await page.getByTestId("research-stat-citations").textContent());
+    expect(citations).toBeGreaterThan(0);
+
+    // Citation pill highlights and scrolls to the exact source card.
+    await expect(page.getByTestId("research-source-R1")).toHaveAttribute("data-highlighted", "false");
+    await reportView.getByTestId("research-cite-R1").first().click();
+    await expect(page.getByTestId("research-source-R1")).toHaveAttribute("data-highlighted", "true");
+    await expect(page.getByTestId("research-source-R1")).toBeInViewport();
+
+    await expect(page.getByTestId("research-download-md-btn")).toBeVisible();
+    const downloadPromise = page.waitForEvent("download");
+    await page.getByTestId("research-download-md-btn").click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toMatch(/^deep-research-.*\.md$/);
+
+    await page.getByTestId("research-open-canvas-btn").click();
+    await expect(drawer).toHaveCount(0);
+    const canvas = page.getByTestId("artifact-canvas");
+    await expect(canvas).toBeVisible();
+    await expect(canvas).toContainText("Deep Research: How does the desktop shell talk to the Rust core?");
+    await expect(canvas).toContainText("Sources & Citations");
+  });
+
+  test("Deep Research Studio: Temporary chat excludes Knowledge Base and Agent Memory", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("home-temporary-chat-toggle").click();
+    const input = page.getByTestId("prompt-input");
+    await input.fill("/research workspace rules");
+    await input.press("Enter");
+    await expect(page.getByTestId("research-temp-banner")).toBeVisible();
+    await expect(page.getByTestId("research-source-knowledge_base")).toBeDisabled();
+    await expect(page.getByTestId("research-source-agent_memory")).toBeDisabled();
+    await page.getByTestId("research-generate-plan-btn").click();
+    await expect(page.getByTestId("research-plan-sources")).not.toContainText("Knowledge Base");
+    await expect(page.getByTestId("research-plan-sources")).not.toContainText("Agent Memory");
+  });
 });
