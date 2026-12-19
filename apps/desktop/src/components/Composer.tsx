@@ -39,6 +39,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/critique", description: "Run Cross-Model Second-Opinion or Adversarial Review (/critique [focus])" },
   { command: "/hooks", description: "Open Deterministic Lifecycle Hooks & Fail-Closed Guardrail Studio" },
   { command: "/rag", description: "Open Local Knowledge Base & Cited RAG Studio (/rag [query])" },
+  { command: "/research", description: "Open Local-First Deep Research Studio with editable plan & cited report (/research [topic])" },
   { command: "/settings", description: "Open Settings" },
 ];
 

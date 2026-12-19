@@ -172,6 +172,8 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/rag/export", get(api_rag_export))
         .route("/api/workspace/files", get(api_workspace_files))
         .route("/api/workspace/context/resolve", post(api_workspace_context_resolve))
+        .route("/api/research/plan", post(api_research_plan))
+        .route("/api/research/run", post(api_research_run))
         .layer(cors)
         .with_state(state)
 }
@@ -1889,6 +1891,153 @@ async fn api_rag_export(
         Json(store.export_json())
     }
 }
+
+// ---------------------------------------------------------------------------
+// Local-first Deep Research Studio (/research)
+// ---------------------------------------------------------------------------
+
+/// Effective sources: deduplicated (or all when empty); persistent sources are dropped in
+/// Temporary (No-Memory) chats.
+fn effective_research_sources(
+    sources: &[sf_core::research::ResearchSourceKind],
+    temporary_chat: bool,
+) -> Vec<sf_core::research::ResearchSourceKind> {
+    use sf_core::research::ResearchSourceKind;
+    let mut out: Vec<ResearchSourceKind> = Vec::new();
+    let base: Vec<ResearchSourceKind> = if sources.is_empty() {
+        ResearchSourceKind::ALL.to_vec()
+    } else {
+        sources.to_vec()
+    };
+    for s in base {
+        if temporary_chat && s.is_persistent() {
+            continue;
+        }
+        if !out.contains(&s) {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn build_research_corpus(
+    state: &MockServerState,
+    sources: &[sf_core::research::ResearchSourceKind],
+    session_messages: &[sf_core::research::ResearchSessionMessage],
+) -> sf_core::research::ResearchCorpus {
+    use sf_core::research::{ResearchCorpus, ResearchSourceKind};
+    let mut corpus = ResearchCorpus::default();
+    if sources.contains(&ResearchSourceKind::WorkspaceFiles) {
+        for f in state.workspace_index.files() {
+            // Paragraph-aware chunks keep citation excerpts focused on the matching passage.
+            let chunks = sf_core::chunk_document(&f.path, &f.path, &f.content);
+            let single = chunks.len() == 1;
+            for chunk in chunks {
+                let label = if single {
+                    f.path.clone()
+                } else {
+                    format!("{}#c{}", f.path, chunk.chunk_index)
+                };
+                corpus.push(ResearchSourceKind::WorkspaceFiles, label, chunk.text);
+            }
+        }
+    }
+    if sources.contains(&ResearchSourceKind::KnowledgeBase) {
+        let store = state.rag_store.lock().unwrap();
+        for doc in store.list_documents(None) {
+            if !doc.enabled {
+                continue;
+            }
+            for chunk in store.get_chunks(&doc.id) {
+                corpus.push(
+                    ResearchSourceKind::KnowledgeBase,
+                    format!("{} {}", doc.title, chunk.citation_id),
+                    chunk.text,
+                );
+            }
+        }
+    }
+    if sources.contains(&ResearchSourceKind::AgentMemory) {
+        let store = state.memory_store.lock().unwrap();
+        for m in store.entries().iter().filter(|m| m.enabled) {
+            corpus.push(
+                ResearchSourceKind::AgentMemory,
+                format!("Memory: {}", m.title),
+                m.content.clone(),
+            );
+        }
+    }
+    if sources.contains(&ResearchSourceKind::ActiveSession) {
+        for (i, msg) in session_messages.iter().enumerate() {
+            let role = if msg.role.trim().is_empty() {
+                "message".to_string()
+            } else {
+                msg.role.trim().to_string()
+            };
+            corpus.push(
+                ResearchSourceKind::ActiveSession,
+                format!("Active session · {role} #{}", i + 1),
+                msg.content.clone(),
+            );
+        }
+    }
+    corpus
+}
+
+fn research_err(msg: String) -> ApiError {
+    (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg })))
+}
+
+async fn api_research_plan(
+    Json(req): Json<sf_core::research::ResearchPlanRequest>,
+) -> Result<Json<sf_core::research::ResearchPlan>, ApiError> {
+    let sources = effective_research_sources(&req.sources, req.temporary_chat);
+    if sources.is_empty() {
+        return Err(research_err(
+            "Temporary chats suppress Knowledge Base and Agent Memory; select Workspace Files or Active Session".into(),
+        ));
+    }
+    let mut plan = sf_core::research::plan_research(&req.topic, &sources).map_err(research_err)?;
+    plan.sources = sources;
+    Ok(Json(plan))
+}
+
+async fn api_research_run(
+    State(state): State<MockServerState>,
+    Json(req): Json<sf_core::research::ResearchRunRequest>,
+) -> Result<Json<sf_core::research::ResearchReport>, ApiError> {
+    let mut plan = req
+        .plan
+        .ok_or_else(|| research_err("Missing research plan".into()))?;
+    plan.sources = effective_research_sources(&plan.sources, req.temporary_chat);
+    if plan.sources.is_empty() {
+        return Err(research_err(
+            "Temporary chats suppress Knowledge Base and Agent Memory; select Workspace Files or Active Session".into(),
+        ));
+    }
+    let corpus = build_research_corpus(&state, &plan.sources, &req.session_messages);
+    let report =
+        sf_core::research::execute_research(&plan, &corpus, now_epoch_ms()).map_err(research_err)?;
+
+    let completion_tokens = report
+        .sections
+        .iter()
+        .map(|s| sf_core::research::estimate_research_tokens(&s.findings))
+        .sum::<usize>();
+    if let Ok(mut ledger) = state.usage_ledger.lock() {
+        let _ = ledger.record(RecordUsageInput {
+            session_id: "deep-research".into(),
+            model_id: "sf-local-research".into(),
+            source: UsageSource::DeepResearch,
+            prompt_tokens: plan.estimated_tokens,
+            completion_tokens,
+            latency_ms: 0,
+            timestamp_ms: now_epoch_ms(),
+        });
+    }
+    Ok(Json(report))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3610,5 +3759,132 @@ mod tests {
             .unwrap();
         assert_eq!(path_only.items[0].status, sf_core::ResolvedContextStatus::PathOnly);
         assert!(path_only.markdown.contains("path only"));
+    }
+
+    #[tokio::test]
+    async fn deep_research_plan_run_citations_usage_and_temporary_suppression() {
+        let base = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let plan: serde_json::Value = client
+            .post(format!("{base}/api/research/plan"))
+            .json(&serde_json::json!({
+                "topic": "How does the desktop shell talk to the Rust core?",
+                "sources": ["workspace_files", "knowledge_base", "agent_memory", "active_session"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(plan["steps"].as_array().unwrap().len(), 4);
+        assert_eq!(plan["sources"].as_array().unwrap().len(), 4);
+
+        let report: serde_json::Value = client
+            .post(format!("{base}/api/research/run"))
+            .json(&serde_json::json!({
+                "plan": plan,
+                "session_messages": [{ "role": "user", "content": "Explain Tauri IPC between the desktop shell and Rust core" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let citations = report["citations"].as_array().unwrap();
+        assert!(!citations.is_empty());
+        assert_eq!(citations[0]["id"], "R1");
+        assert_eq!(report["sections"].as_array().unwrap().len(), 4);
+        assert!(report["sources_scanned"].as_u64().unwrap() > 5, "workspace files are chunked");
+        let md = report["markdown"].as_str().unwrap();
+        assert!(md.contains("## Executive Summary"));
+        assert!(md.contains("## Sources & Citations"));
+        assert!(md.contains("[R1]"));
+        // Scoping the plan to the Active Session searches only the supplied session messages.
+        let mut session_only = plan.clone();
+        session_only["sources"] = serde_json::json!(["active_session"]);
+        let session_report: serde_json::Value = client
+            .post(format!("{base}/api/research/run"))
+            .json(&serde_json::json!({
+                "plan": session_only,
+                "session_messages": [{ "role": "user", "content": "Explain Tauri IPC between the desktop shell and Rust core" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(session_report["sources_scanned"], 1);
+        let session_citations = session_report["citations"].as_array().unwrap();
+        assert_eq!(session_citations.len(), 1);
+        assert_eq!(session_citations[0]["source_kind"], "active_session");
+        assert_eq!(session_citations[0]["source_label"], "Active session · user #1");
+
+        let usage: UsageSummary = client
+            .get(format!("{base}/api/usage"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let research = usage
+            .by_source
+            .iter()
+            .find(|s| s.source == UsageSource::DeepResearch)
+            .expect("deep research usage recorded");
+        assert_eq!(research.requests, 2, "both research runs are recorded");
+        assert_eq!(research.local_requests, 2);
+        assert_eq!(research.cloud_requests, 0);
+
+        // Edited plan: disable all but one step, scope to workspace only.
+        let mut edited = plan.clone();
+        for (i, step) in edited["steps"].as_array_mut().unwrap().iter_mut().enumerate() {
+            step["enabled"] = serde_json::json!(i == 0);
+        }
+        edited["sources"] = serde_json::json!(["workspace_files"]);
+        let scoped: serde_json::Value = client
+            .post(format!("{base}/api/research/run"))
+            .json(&serde_json::json!({ "plan": edited }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(scoped["sections"].as_array().unwrap().len(), 1);
+        assert!(scoped["citations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["source_kind"] == "workspace_files"));
+
+        // Validation errors are 400s.
+        let bad = client
+            .post(format!("{base}/api/research/plan"))
+            .json(&serde_json::json!({ "topic": "  " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        // Temporary chats drop persistent Knowledge Base and Agent Memory sources.
+        let temp: serde_json::Value = client
+            .post(format!("{base}/api/research/plan"))
+            .json(&serde_json::json!({
+                "topic": "workspace rules",
+                "sources": ["workspace_files", "knowledge_base", "agent_memory"],
+                "temporary_chat": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(temp["sources"], serde_json::json!(["workspace_files"]));
     }
 }

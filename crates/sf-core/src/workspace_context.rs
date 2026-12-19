@@ -201,6 +201,15 @@ impl WorkspaceIndex {
         ])
     }
 
+    /// All indexed workspace files (path + content), for local retrieval features.
+    pub fn files(&self) -> Vec<WorkspaceFileEntry> {
+        self.entries
+            .iter()
+            .filter(|e| e.kind == WorkspaceEntryKind::File)
+            .cloned()
+            .collect()
+    }
+
     fn directories(&self) -> Vec<String> {
         let mut dirs: Vec<String> = Vec::new();
         for entry in &self.entries {
@@ -323,6 +332,10 @@ impl WorkspaceIndex {
 
 
     /// Resolves attached mentions into one context block under a token budget.
+    ///
+    /// The budget caps the whole emitted block: section headers, code fences, the
+    /// `<workspace_context>` wrapper, and omitted/not-found notes all count, so `total_tokens`
+    /// never exceeds `token_budget` whenever the budget can hold the wrapper and notes at all.
     pub fn resolve(&self, req: &ResolveContextRequest) -> ResolvedContextBlock {
         let budget = req
             .token_budget
@@ -337,121 +350,189 @@ impl WorkspaceIndex {
             }
         }
 
-        let mut sections: Vec<String> = Vec::new();
-        let mut items: Vec<ResolvedContextItem> = Vec::new();
-        let mut used = 0usize;
-        let mut truncated = false;
+        // Per-mention working state, in mention order.
+        struct Slot {
+            path: String,
+            kind: WorkspaceEntryKind,
+            fence_lang: String,
+            content: String,
+            found: bool,
+            full_tokens: usize,
+            status: ResolvedContextStatus,
+            body: String,
+        }
 
+        let mut slots: Vec<Slot> = Vec::new();
         for path in paths {
-            let Some((kind, language, content)) = self.lookup(&path) else {
-                truncated = true;
-                items.push(ResolvedContextItem {
-                    path: path.clone(),
+            match self.lookup(&path) {
+                Some((kind, language, content)) => {
+                    let fence_lang = if kind == WorkspaceEntryKind::Directory {
+                        "text".to_string()
+                    } else {
+                        language
+                    };
+                    let full_tokens = estimate_context_tokens(&content);
+                    slots.push(Slot {
+                        path,
+                        kind,
+                        fence_lang,
+                        content,
+                        found: true,
+                        full_tokens,
+                        status: ResolvedContextStatus::OmittedBudget,
+                        body: String::new(),
+                    });
+                }
+                None => slots.push(Slot {
+                    path,
                     kind: WorkspaceEntryKind::File,
-                    status: ResolvedContextStatus::NotFound,
+                    fence_lang: String::new(),
+                    content: String::new(),
+                    found: false,
                     full_tokens: 0,
-                    included_tokens: 0,
-                });
-                sections.push(format!("### @{path} (not found in workspace index)"));
-                continue;
+                    status: ResolvedContextStatus::NotFound,
+                    body: String::new(),
+                }),
+            }
+        }
+
+        let fence = "```";
+        // Renders the block from the current slot statuses. When `reserve_after` is Some(i),
+        // every later found mention is treated as omitted so the omitted-note is reserved.
+        let render = |slots: &[Slot], reserve_after: Option<usize>| -> String {
+            let status_of = |idx: usize, s: &Slot| -> ResolvedContextStatus {
+                match reserve_after {
+                    Some(i) if idx > i && s.found => ResolvedContextStatus::OmittedBudget,
+                    _ => s.status,
+                }
             };
-            let full_tokens = estimate_context_tokens(&content);
+            let mut sections: Vec<String> = Vec::new();
+            let mut omitted: Vec<String> = Vec::new();
+            for (idx, s) in slots.iter().enumerate() {
+                match status_of(idx, s) {
+                    ResolvedContextStatus::Included => sections.push(format!(
+                        "### @{} (~{} tokens)\n{fence}{}\n{}\n{fence}",
+                        s.path,
+                        s.full_tokens,
+                        s.fence_lang,
+                        s.body.trim_end()
+                    )),
+                    ResolvedContextStatus::Truncated => sections.push(format!(
+                        "### @{} (truncated: ~{} of ~{} tokens, budget {budget})\n{fence}{}\n{}\n{fence}",
+                        s.path,
+                        estimate_context_tokens(&s.body),
+                        s.full_tokens,
+                        s.fence_lang,
+                        s.body.trim_end()
+                    )),
+                    ResolvedContextStatus::PathOnly => sections.push(format!(
+                        "### @{} (path only, ~{} tokens if read)\nAttached by path; contents not inlined.",
+                        s.path, s.full_tokens
+                    )),
+                    ResolvedContextStatus::NotFound => {
+                        sections.push(format!("### @{} (not found in workspace index)", s.path))
+                    }
+                    ResolvedContextStatus::OmittedBudget => omitted.push(format!("@{}", s.path)),
+                }
+            }
+            if !omitted.is_empty() {
+                sections.push(format!(
+                    "_Omitted because the {budget}-token context budget was exhausted: {}_",
+                    omitted.join(", ")
+                ));
+            }
+            if sections.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "<workspace_context budget_tokens=\"{budget}\">\n{}\n</workspace_context>",
+                    sections.join("\n\n")
+                )
+            }
+        };
+        let trial_fits = |slots: &[Slot], idx: usize| -> bool {
+            estimate_context_tokens(&render(slots, Some(idx))) <= budget
+        };
+
+        let mut truncated = slots.iter().any(|s| !s.found);
+        let mut exhausted = false;
+
+        for idx in 0..slots.len() {
+            if !slots[idx].found {
+                continue;
+            }
+            if exhausted {
+                truncated = true;
+                continue;
+            }
 
             if req.mode == ContextAttachMode::PathOnly {
-                let note = format!(
-                    "### @{path} (path only, ~{full_tokens} tokens if read)\nAttached by path; contents not inlined."
-                );
-                let cost = estimate_context_tokens(&note);
-                let status = if used + cost <= budget {
-                    used += cost;
-                    sections.push(note);
-                    ResolvedContextStatus::PathOnly
-                } else {
+                slots[idx].status = ResolvedContextStatus::PathOnly;
+                if !trial_fits(&slots, idx) {
+                    slots[idx].status = ResolvedContextStatus::OmittedBudget;
                     truncated = true;
-                    ResolvedContextStatus::OmittedBudget
-                };
-                items.push(ResolvedContextItem {
-                    path,
-                    kind,
-                    status,
-                    full_tokens,
-                    included_tokens: 0,
-                });
+                    exhausted = true;
+                }
                 continue;
             }
 
-            let remaining = budget.saturating_sub(used);
-            if remaining == 0 {
-                truncated = true;
-                items.push(ResolvedContextItem {
-                    path,
-                    kind,
-                    status: ResolvedContextStatus::OmittedBudget,
-                    full_tokens,
-                    included_tokens: 0,
-                });
+            slots[idx].status = ResolvedContextStatus::Included;
+            slots[idx].body = slots[idx].content.clone();
+            if trial_fits(&slots, idx) {
                 continue;
             }
 
-            let (body, status) = if full_tokens <= remaining {
-                (content.clone(), ResolvedContextStatus::Included)
-            } else {
-                truncated = true;
-                (
-                    truncate_to_tokens(&content, remaining),
-                    ResolvedContextStatus::Truncated,
-                )
-            };
-            let included_tokens = estimate_context_tokens(&body);
-            // A truncated file consumes the rest of the budget, so later mentions are reported as
-            // omitted instead of squeezing into leftover tokens.
-            used = if status == ResolvedContextStatus::Truncated {
-                budget
-            } else {
-                used + included_tokens
-            };
-            let header = if status == ResolvedContextStatus::Truncated {
-                format!(
-                    "### @{path} (truncated: ~{included_tokens} of ~{full_tokens} tokens, budget {budget})"
-                )
-            } else {
-                format!("### @{path} (~{full_tokens} tokens)")
-            };
-            let fence_lang = if kind == WorkspaceEntryKind::Directory {
-                "text"
-            } else {
-                language.as_str()
-            };
-            sections.push(format!("{header}\n```{fence_lang}\n{}\n```", body.trim_end()));
-            items.push(ResolvedContextItem {
-                path,
-                kind,
-                status,
-                full_tokens,
-                included_tokens,
-            });
+            // Largest truncation (by body token allowance) whose rendered block fits.
+            let mut best: Option<String> = None;
+            let mut lo = 1usize;
+            let mut hi = slots[idx].full_tokens;
+            while lo <= hi {
+                let mid = lo + (hi - lo) / 2;
+                let candidate = truncate_to_tokens(&slots[idx].content, mid);
+                if candidate == slots[idx].content {
+                    hi = mid - 1;
+                    continue;
+                }
+                slots[idx].body = candidate.clone();
+                slots[idx].status = ResolvedContextStatus::Truncated;
+                if trial_fits(&slots, idx) {
+                    best = Some(candidate);
+                    lo = mid + 1;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+
+            truncated = true;
+            exhausted = true;
+            match best {
+                Some(body) => {
+                    slots[idx].body = body;
+                    slots[idx].status = ResolvedContextStatus::Truncated;
+                }
+                None => {
+                    slots[idx].body = String::new();
+                    slots[idx].status = ResolvedContextStatus::OmittedBudget;
+                }
+            }
         }
 
-        let omitted: Vec<String> = items
+        let items: Vec<ResolvedContextItem> = slots
             .iter()
-            .filter(|i| i.status == ResolvedContextStatus::OmittedBudget)
-            .map(|i| format!("@{}", i.path))
+            .map(|s| ResolvedContextItem {
+                path: s.path.clone(),
+                kind: s.kind,
+                status: s.status,
+                full_tokens: s.full_tokens,
+                included_tokens: match s.status {
+                    ResolvedContextStatus::Included | ResolvedContextStatus::Truncated => {
+                        estimate_context_tokens(&s.body)
+                    }
+                    _ => 0,
+                },
+            })
             .collect();
-        if !omitted.is_empty() {
-            sections.push(format!(
-                "_Omitted because the {budget}-token context budget was exhausted: {}_",
-                omitted.join(", ")
-            ));
-        }
-
-        let markdown = if sections.is_empty() {
-            String::new()
-        } else {
-            format!(
-                "<workspace_context budget_tokens=\"{budget}\">\n{}\n</workspace_context>",
-                sections.join("\n\n")
-            )
-        };
+        let markdown = render(&slots, None);
         let total_tokens = estimate_context_tokens(&markdown);
 
         ResolvedContextBlock {
@@ -588,6 +669,44 @@ mod tests {
         assert_eq!(empty.token_budget, 1);
         let huge = idx.resolve(&req(&[], ContextAttachMode::Inline, Some(999_999)));
         assert_eq!(huge.token_budget, MAX_WORKSPACE_CONTEXT_BUDGET);
+    }
+
+    #[test]
+    fn resolve_budget_caps_whole_block_including_headers_fences_and_notes() {
+        let idx = WorkspaceIndex::with_defaults();
+        for budget in [100usize, 150, 200, 400, 1200, 4000] {
+            for mode in [ContextAttachMode::Inline, ContextAttachMode::PathOnly] {
+                for paths in [
+                    vec!["docs/architecture.md"],
+                    vec!["README.md", "SUPERFORGE.md", "docs/architecture.md"],
+                    vec!["docs/architecture.md", "missing/file.rs", "README.md"],
+                    vec!["crates/sf-core", "docs/architecture.md", "Cargo.toml"],
+                ] {
+                    let block = idx.resolve(&req(&paths, mode, Some(budget)));
+                    assert_eq!(
+                        block.total_tokens,
+                        estimate_context_tokens(&block.markdown)
+                    );
+                    assert!(
+                        block.total_tokens <= budget,
+                        "{mode:?} budget {budget} paths {paths:?}: block is {} tokens\n{}",
+                        block.total_tokens,
+                        block.markdown
+                    );
+                }
+            }
+        }
+
+        // A truncated file still carries real content and is reported as truncated.
+        let block = idx.resolve(&req(
+            &["docs/architecture.md"],
+            ContextAttachMode::Inline,
+            Some(400),
+        ));
+        assert_eq!(block.items[0].status, ResolvedContextStatus::Truncated);
+        assert!(block.items[0].included_tokens > 0);
+        assert!(block.markdown.contains("Section 1"));
+        assert!(block.total_tokens <= 400);
     }
 
     #[test]

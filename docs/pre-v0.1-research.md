@@ -475,3 +475,27 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
 - **Bugfix**: `sf-dictation` Pass A replaced every standalone "period", "comma", "question mark", "exclamation point", "new line", and "new paragraph" with punctuation, corrupting ordinary phrases ("the grace period ends Friday" became "the grace. ends Friday"). It also dropped a meaningful sentence-initial "like" ("like the previous version" became "the previous version"). Spoken phrases are now classified by neighbouring words before replacement, and bare sentence-initial "like" is preserved while comma-delimited filler "like," is still stripped.
 - **Existing Feature Tweak**: the composer's "+" attach menu now searches the workspace index (files and folders), shows a token estimate per entry, and adds an Inline contents / Path only mode toggle plus a 400 / 1,200 / 4,000 token budget selector; attached chips show token estimates.
 - **New Feature**: **Workspace @ Context Picker with Token Budgets**, wired end-to-end across `sf-core::workspace_context`, `sf-mock-server`, Tauri v2 IPC, and the composer.
+
+
+## 23. Hourly Pass Research Updates — Dec 19, 2026 — 10:00 AM PST
+
+### Verified User Feedback & Industry Signals (Fetched & Verified Dec 19, 2026)
+
+1. **Editable Research Plans & Multi-Source Grounded Reports (ChatGPT Deep Research vs Gemini Deep Research vs Claude Research)**
+   - [Workbranch — ChatGPT deep research vs Gemini Deep Research vs Claude Research (updated Nov 13, 2026)](https://workbranch.ai/guides/deep-research-tools-compared): Gemini Deep Research "always writes a plan first, which you can edit before clicking Start research". ChatGPT deep research "may ask clarifying questions, then shows an editable research plan", can be limited to chosen sites, and lets users "Download as Markdown, Word or PDF". For Claude Research, "Anthropic doesn't describe a plan you review first; it chooses each next search based on the results so far"; it is limited to "Paid plans only", and "No dedicated export is described".
+   - [BenchLeader — Best AI models for deep research (data as of Dec 19, 2026)](https://www.benchleader.com/use/deep-research): weights the job 30% reasoning, 25% broad quality, 25% knowledge "recall that is right, and an unwillingness to invent what it does not know", and 20% long context.
+   - **Takeaway for Super Forge**: show an editable plan before running, let users scope sources, never fabricate citations when local evidence is missing, and export the cited report as Markdown.
+
+2. **Shared Usage Allowances & Sandbox/Auto-Review Visibility (Codex vs Claude Code)**
+   - [Kextcache — Codex vs Claude Code (2026): prices, limits and safety after 14 December (Dec 18, 2026)](https://kextcache.com/codex-vs-claude-code/): "from 14 December 2026 both make your chat and your coding draw on one allowance". Codex starts with an "OS sandbox, network off", while Claude Code "starts in an auto mode where a second model reviews its actions". The article also reports that "Limits are the top complaint for both, now sharper on the OpenAI side because of the shared allowance."
+   - **Takeaway for Super Forge**: when several workflows draw on one allowance, show usage per workflow (calls, tokens, local $0 vs cloud), not only per model.
+
+3. **Git Worktree & Review Surface Clarity (Orca / Enjoy / Claude Code / Codex)**
+   - [Small Corner Labs — Orca for Codex and Claude Code with Git worktrees (Dec 11, 2026)](https://smallcornerlabs.com/blog/orca-ai-coding-agents-git-worktrees): Orca "gives each task its own Git worktree, terminal, and review surface", and parallel agents pay off when teams "Track time to a reviewable diff".
+   - [Enjoy Agentic Industries — How to merge a Claude Code or Codex worktree into main in 2026: 9 ways compared (updated Dec 18, 2026)](https://enjoy.dev/blog/merge-worktree-into-main/): compares nine merge/handoff paths, noting that for review you "open a pull request, which Claude Code's desktop app, Conductor, Orca and T3 Code do with a button" and "Codex hands a chat back to your checkout".
+   - **Takeaway for Super Forge**: make clear which surface a result lives on and offer one-click handoff (report to Artifact Canvas, download) without losing context.
+
+### Shipped in This Pass (Dec 19, 2026 — 10:00 AM PST)
+- **Bugfix**: @ context resolution ignored headers, fences, the wrapper, and notes when enforcing the token budget, so blocks exceeded the budget; the budget now caps the whole rendered block. The fallback marker was corrected from a stray dollar-bracket form to plain [Context: …].
+- **Existing Feature Tweak**: Usage & Cost Ledger gained a **By Workflow** breakdown (calls, tokens, token share, local $0 vs cloud calls, cost).
+- **New Feature**: **Local-First Deep Research Studio (/research)** with editable plan, source scoping, clickable [R#] citations, Markdown download, and Artifact Canvas handoff.

@@ -5,7 +5,7 @@ import {
   fetchUsageSummary,
   updateUsageBudget,
 } from "../lib/api";
-import { UsageSummary } from "../types/domain";
+import { UsageSource, UsageSummary } from "../types/domain";
 
 interface UsageLedgerDrawerProps {
   open: boolean;
@@ -17,6 +17,16 @@ interface UsageLedgerDrawerProps {
 
 const fmtUsd = (n: number) => (n === 0 ? "$0.00" : n < 0.01 ? `$${n.toFixed(4)}` : `$${n.toFixed(2)}`);
 const fmtNum = (n: number) => n.toLocaleString();
+
+const WORKFLOW_LABELS: Record<UsageSource, string> = {
+  chat: "Chat",
+  compare: "Compare & Cross-Model Review",
+  sub_agent: "Sub-Agents",
+  routine: "Scheduled Routines",
+  deep_research: "Deep Research",
+};
+
+const workflowLabel = (source: UsageSource) => WORKFLOW_LABELS[source] ?? source;
 
 export const UsageLedgerDrawer: React.FC<UsageLedgerDrawerProps> = ({
   open,
@@ -326,6 +336,47 @@ export const UsageLedgerDrawer: React.FC<UsageLedgerDrawerProps> = ({
                         </div>
                       </div>
                     ))}
+                  </div>
+                )}
+              </div>
+
+              <div className="usage-section">
+                <h3>By Workflow</h3>
+                <p className="usage-section-hint">
+                  How each workflow draws on the shared usage allowance: calls, tokens, local $0 runs vs cloud spend.
+                </p>
+                {summary.by_source.length === 0 ? (
+                  <p className="usage-empty" data-testid="usage-workflow-empty">
+                    No workflow usage recorded in this scope yet.
+                  </p>
+                ) : (
+                  <div className="usage-table" data-testid="usage-workflow-breakdown">
+                    {summary.by_source.map((row) => {
+                      const share =
+                        summary.total_tokens > 0
+                          ? Math.round((row.total_tokens / summary.total_tokens) * 1000) / 10
+                          : 0;
+                      const local = row.local_requests ?? 0;
+                      const cloud = row.cloud_requests ?? 0;
+                      return (
+                        <div key={row.source} className="usage-row usage-workflow-row" data-testid={`usage-workflow-${row.source}`}>
+                          <div className="usage-row-main usage-workflow-main">
+                            <strong>{workflowLabel(row.source)}</strong>
+                            <span className="usage-workflow-share">{share}% of tokens</span>
+                            <div className="usage-budget-track usage-workflow-track" aria-hidden="true">
+                              <div className="usage-budget-fill" style={{ width: `${Math.min(100, share)}%` }} />
+                            </div>
+                          </div>
+                          <div className="usage-row-metrics">
+                            <span>{row.requests} call{row.requests === 1 ? "" : "s"}</span>
+                            <span>{fmtNum(row.total_tokens)} tok</span>
+                            <span className="usage-origin-pill local">{local} local $0</span>
+                            <span className={`usage-origin-pill ${cloud > 0 ? "cloud" : ""}`}>{cloud} cloud</span>
+                            <span>{fmtUsd(row.cost_usd)}</span>
+                          </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

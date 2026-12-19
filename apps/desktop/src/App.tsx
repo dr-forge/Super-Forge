@@ -14,6 +14,7 @@ import { MemoryDrawer } from "./components/MemoryDrawer";
 import { CrossModelReviewDrawer } from "./components/CrossModelReviewDrawer";
 import { HooksDrawer } from "./components/HooksDrawer";
 import { RagDrawer } from "./components/RagDrawer";
+import { ResearchDrawer } from "./components/ResearchDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -487,6 +488,8 @@ export function App() {
   const [reviewDrawerOpen, setReviewDrawerOpen] = useState(false);
   const [hooksDrawerOpen, setHooksDrawerOpen] = useState(false);
   const [ragDrawerOpen, setRagDrawerOpen] = useState(false);
+  const [researchDrawerOpen, setResearchDrawerOpen] = useState(false);
+  const [researchInitialTopic, setResearchInitialTopic] = useState("");
   const [ragInitialQuery, setRagInitialQuery] = useState("");
   const [mcpPluginOverrides, setMcpPluginOverrides] = useState<Record<string, boolean>>(
     () => persisted.mcpPluginOverrides ?? {}
@@ -1518,6 +1521,11 @@ export function App() {
         setRagDrawerOpen(true);
         return;
       }
+      if (cmd === "/research") {
+        setResearchInitialTopic(rawPrompt.slice(cmd.length).trim());
+        setResearchDrawerOpen(true);
+        return;
+      }
     }
 
     // Polite capability gate if Auto-Delegate is selected without a Decision Model
@@ -1570,7 +1578,7 @@ export function App() {
       resolvedContext && resolvedContext.markdown.trim()
         ? `${resolvedContext.markdown.trim()}\n\n`
         : contextPaths.length > 0
-          ? `$[Context: ${contextPaths.map((f) => `@${f}`).join(", ")}$]\n`
+          ? `[Context: ${contextPaths.map((f) => `@${f}`).join(", ")}]\n`
           : "";
     const prompt = `${contextPrefix}${effectiveRawPrompt}`;
     if (overrideAttachedFiles === undefined) {
@@ -2095,6 +2103,7 @@ export function App() {
       { id: "cross-model-review", label: "Cross-Model Second-Opinion Review (/critique)", section: "Chat", onRun: () => openReviewDrawer() },
       { id: "lifecycle-hooks", label: "Open Lifecycle Hooks & Guardrails (/hooks)", section: "Chat", onRun: () => setHooksDrawerOpen(true) },
     { id: "rag-studio", label: "Open Local Knowledge Base & Cited RAG (/rag)", section: "Chat", onRun: () => { setRagInitialQuery(""); setRagDrawerOpen(true); } },
+    { id: "deep-research", label: "Deep Research Studio (/research)", section: "Chat", onRun: () => { setResearchInitialTopic(""); setResearchDrawerOpen(true); } },
       { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
@@ -3116,6 +3125,36 @@ export function App() {
       />
 
       <HooksDrawer open={hooksDrawerOpen} onClose={() => setHooksDrawerOpen(false)} />
+
+      <ResearchDrawer
+        open={researchDrawerOpen}
+        initialTopic={researchInitialTopic}
+        isTemporaryChat={Boolean(activeSession?.temporary)}
+        sessionMessages={
+          activeSession
+            ? activeBranchMessages(activeSession.messages, activeSession.activeHeadId)
+                .filter((m) => m.content.trim())
+                .map((m) => ({ role: m.role, content: m.content }))
+            : []
+        }
+        onOpenInCanvas={(title, markdown) => {
+          setActiveArtifact({ title, code: markdown });
+          setArtifacts((prev) => [
+            {
+              id: nextUid("art"),
+              title,
+              language: "markdown",
+              code: markdown,
+              source: "chat" as const,
+              updatedAt: shortDateLabel(),
+              accent: "emerald" as const,
+            },
+            ...prev.filter((a) => a.title !== title),
+          ].slice(0, 12));
+          setResearchDrawerOpen(false);
+        }}
+        onClose={() => setResearchDrawerOpen(false)}
+      />
 
       <RagDrawer
         open={ragDrawerOpen}

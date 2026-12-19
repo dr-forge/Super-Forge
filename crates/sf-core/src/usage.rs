@@ -21,6 +21,7 @@ pub enum UsageSource {
     Compare,
     SubAgent,
     Routine,
+    DeepResearch,
 }
 
 impl UsageSource {
@@ -30,6 +31,7 @@ impl UsageSource {
             UsageSource::Compare => "compare",
             UsageSource::SubAgent => "sub_agent",
             UsageSource::Routine => "routine",
+            UsageSource::DeepResearch => "deep_research",
         }
     }
 }
@@ -127,6 +129,14 @@ pub struct SourceUsageBreakdown {
     pub requests: usize,
     pub total_tokens: usize,
     pub cost_usd: f64,
+    /// Calls in this workflow served by on-device models ($0) and by cloud models.
+    #[serde(default)]
+    pub local_requests: usize,
+    #[serde(default)]
+    pub cloud_requests: usize,
+    /// Local $0 savings versus reference cloud pricing for this workflow.
+    #[serde(default)]
+    pub savings_usd: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -409,10 +419,19 @@ impl UsageLedger {
                     requests: 0,
                     total_tokens: 0,
                     cost_usd: 0.0,
+                    local_requests: 0,
+                    cloud_requests: 0,
+                    savings_usd: 0.0,
                 });
             src_entry.requests += 1;
             src_entry.total_tokens += e.prompt_tokens + e.completion_tokens;
             src_entry.cost_usd = round_usd(src_entry.cost_usd + e.estimated_cost_usd);
+            src_entry.savings_usd = round_usd(src_entry.savings_usd + e.cloud_savings_usd);
+            if e.is_local {
+                src_entry.local_requests += 1;
+            } else {
+                src_entry.cloud_requests += 1;
+            }
         }
 
         let total_cost_usd = round_usd(total_cost_usd);

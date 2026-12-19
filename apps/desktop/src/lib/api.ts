@@ -69,6 +69,10 @@ import {
   ContextAttachMode,
   ResolvedContextBlock,
   RagQueryResult,
+  ResearchPlan,
+  ResearchReport,
+  ResearchSessionMessage,
+  ResearchSourceKind,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -1305,4 +1309,40 @@ export async function resolveWorkspaceContext(input: {
   const invoke = tauriInvoke();
   if (invoke) return invoke<ResolvedContextBlock>("resolve_workspace_context", { request: input });
   return postJson<ResolvedContextBlock>("/api/workspace/context/resolve", input);
+}
+
+// ---------------------------------------------------------------------------
+// Local-first Deep Research Studio (/research)
+// ---------------------------------------------------------------------------
+
+export async function planDeepResearch(input: {
+  topic: string;
+  sources: ResearchSourceKind[];
+  temporaryChat?: boolean;
+}): Promise<ResearchPlan> {
+  const request = {
+    topic: input.topic,
+    sources: input.sources,
+    temporary_chat: input.temporaryChat ?? false,
+  };
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<ResearchPlan>("plan_deep_research", { request });
+  return postJson<ResearchPlan>("/api/research/plan", request);
+}
+
+export async function runDeepResearch(input: {
+  plan: ResearchPlan;
+  sessionMessages?: ResearchSessionMessage[];
+  temporaryChat?: boolean;
+  memoryEntries?: MemoryEntry[];
+}): Promise<ResearchReport> {
+  const request = {
+    plan: input.plan,
+    session_messages: input.sessionMessages ?? [],
+    temporary_chat: input.temporaryChat ?? false,
+    memory_entries: input.memoryEntries ?? null,
+  };
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<ResearchReport>("run_deep_research", { request });
+  return postJson<ResearchReport>("/api/research/run", request);
 }
