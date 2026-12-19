@@ -69,8 +69,10 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] **Deterministic Lifecycle Hooks & Fail-Closed Guardrail Studio (`/hooks`)**: declarative lifecycle rules (`PreCommand`, `PostCommand`, `PreSend`, `OnArtifact`, `OnStop`) defaulting to `fail_closed` with live security auditing (`FAIL_OPEN_GUARD`, `OVERLY_BROAD_DENY`, `UNSAFE_HOOK_SINK`), dry-run simulator, portable `hooks.json` export, and live `PreCommand` enforcement in the sandboxed command runner
 - [x] **600-Token Session Handoff Pack (`/compact`)**: structured, token-budgeted Markdown handoff generator (Goal & Constraints, Confirmed Decisions, Artifacts & Files, Latest State & Next Step) with token-savings badge and one-click Copy Handoff
 - [x] **`/clear` compaction-snapshot bugfix**: clearing a chat now purges any pre-compaction snapshot so deleted messages cannot be resurrected via `/compact`
-- [x] Automated Rust test suite: **147 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [x] Headless Playwright E2E UI test suite: **50 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] **Local Knowledge Base & Cited RAG Studio (`/rag`)**: local-first document indexing with deterministic sliding-window chunking, BM25 lexical retrieval, clickable `[doc-id#cN]` passage citations, Global/Project scoping, per-document enable/disable toggles, portable JSON/Markdown export, and token-budgeted grounded context injection (automatically suppressed in Temporary chats)
+- [x] **Persisted & Filterable MCP Plugins Control Center**: fixed MCP plugin toggle state loss across reloads by syncing toggles to stateful backend (`POST /api/mcp/plugins/{id}/toggle` + Tauri IPC) and `localStorage`, and upgraded `PluginsView` with live enabled count, transport/status filter pills, and capability badges
+- [x] Automated Rust test suite: **155 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **52 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 

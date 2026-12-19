@@ -18,7 +18,7 @@ use bytes::Bytes;
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sf_core::{
-    default_mcp_plugins, effective_max_output_tokens, evaluate_routine_prompt_safety,
+    default_mcp_plugins, effective_max_output_tokens, evaluate_routine_prompt_safety, McpPlugin,
     apply_hunk_decisions, compute_line_diff, parse_plan_markdown, ArtifactDiff, HunkDecision, plan_checkpoint_rewind, ExecutionPlan, ReasoningEffort,
     ReasoningEffortSetting, RestoreScope, RewindReport, RoutineArtifact, RoutineCadence,
     build_subagent_batch_report, plan_subagent_tasks, RoutineRegistry, RoutineRun,
@@ -37,6 +37,8 @@ use sf_core::{
     CreateHookInput, HookAuditFinding, HookDefinition, HookError, HookEvalDecision,
     HookEvaluationRequest, HookEvaluationResult, HookEvent, HookExport, HookRegistry,
     UpdateHookInput,
+    AddRagDocumentInput, RagContextBlock, RagContextRequest, RagDocument, RagError,
+    RagExport, RagQueryRequest, RagQueryResult, RagStore,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
@@ -60,6 +62,8 @@ pub struct MockServerState {
     pub usage_ledger: Arc<Mutex<UsageLedger>>,
     pub memory_store: Arc<Mutex<MemoryStore>>,
     pub hooks: Arc<Mutex<HookRegistry>>,
+    pub mcp_plugins: Arc<Mutex<Vec<McpPlugin>>>,
+    pub rag_store: Arc<Mutex<RagStore>>,
 }
 
 impl Default for MockServerState {
@@ -82,6 +86,8 @@ impl Default for MockServerState {
             usage_ledger: Arc::new(Mutex::new(UsageLedger::new())),
             memory_store: Arc::new(Mutex::new(MemoryStore::with_defaults())),
             hooks: Arc::new(Mutex::new(HookRegistry::with_defaults())),
+            mcp_plugins: Arc::new(Mutex::new(default_mcp_plugins())),
+            rag_store: Arc::new(Mutex::new(RagStore::with_defaults())),
         }
     }
 }
@@ -102,6 +108,7 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/recommend", get(api_recommend))
         .route("/api/dictation/cleanup", post(api_dictation_cleanup))
         .route("/api/mcp/plugins", get(api_mcp_plugins))
+        .route("/api/mcp/plugins/{id}/toggle", post(api_toggle_mcp_plugin))
         .route("/api/routines", get(api_list_routines).post(api_create_routine))
         .route("/api/routines/{id}", delete(api_delete_routine))
         .route("/api/routines/{id}/toggle", post(api_toggle_routine))
@@ -153,6 +160,12 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/hooks/evaluate", post(api_hooks_evaluate))
         .route("/api/hooks/export", get(api_hooks_export))
         .route("/api/hooks/{id}", patch(api_hooks_update).delete(api_hooks_delete))
+        .route("/api/rag/documents", get(api_rag_list).post(api_rag_add))
+        .route("/api/rag/documents/{id}", delete(api_rag_delete))
+        .route("/api/rag/documents/{id}/toggle", post(api_rag_toggle))
+        .route("/api/rag/query", post(api_rag_query))
+        .route("/api/rag/context", post(api_rag_context))
+        .route("/api/rag/export", get(api_rag_export))
         .layer(cors)
         .with_state(state)
 }
@@ -557,10 +570,41 @@ async fn api_catalog() -> Json<serde_json::Value> {
     }))
 }
 
-async fn api_mcp_plugins() -> Json<serde_json::Value> {
+#[derive(Deserialize, Default)]
+struct ToggleMcpPluginReq {
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+async fn api_mcp_plugins(State(state): State<MockServerState>) -> Json<serde_json::Value> {
+    let plugins = state.mcp_plugins.lock().unwrap().clone();
     Json(serde_json::json!({
-        "plugins": default_mcp_plugins()
+        "plugins": plugins
     }))
+}
+
+async fn api_toggle_mcp_plugin(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+    body: Option<Json<ToggleMcpPluginReq>>,
+) -> Response {
+    let desired = body.and_then(|Json(req)| req.enabled);
+    let mut guard = state.mcp_plugins.lock().unwrap();
+    let Some(plugin) = guard.iter_mut().find(|p| p.id == id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("MCP plugin not found: {id}") })),
+        )
+            .into_response();
+    };
+    plugin.enabled = desired.unwrap_or(!plugin.enabled);
+    let updated = plugin.clone();
+    let all = guard.clone();
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({ "plugin": updated, "plugins": all })),
+    )
+        .into_response()
 }
 
 #[derive(Deserialize)]
@@ -1716,6 +1760,103 @@ async fn api_hooks_export(State(state): State<MockServerState>) -> Json<HookExpo
     Json(guard.export_json())
 }
 
+#[derive(Deserialize, Default)]
+struct RagListQuery {
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct RagToggleReq {
+    #[serde(default)]
+    enabled: Option<bool>,
+}
+
+#[derive(Deserialize, Default)]
+struct RagExportQuery {
+    #[serde(default)]
+    format: Option<String>,
+}
+
+fn rag_error_response(err: RagError) -> Response {
+    let status = match err {
+        RagError::NotFound(_) => StatusCode::NOT_FOUND,
+        RagError::LimitReached => StatusCode::CONFLICT,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, Json(serde_json::json!({ "error": err.to_string() }))).into_response()
+}
+
+async fn api_rag_list(
+    State(state): State<MockServerState>,
+    Query(q): Query<RagListQuery>,
+) -> Json<Vec<RagDocument>> {
+    let store = state.rag_store.lock().unwrap();
+    Json(store.list_documents(q.project_id.as_deref()))
+}
+
+async fn api_rag_add(
+    State(state): State<MockServerState>,
+    Json(input): Json<AddRagDocumentInput>,
+) -> Response {
+    let mut store = state.rag_store.lock().unwrap();
+    match store.add_document(input) {
+        Ok(doc) => (StatusCode::CREATED, Json(doc)).into_response(),
+        Err(err) => rag_error_response(err),
+    }
+}
+
+async fn api_rag_delete(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+) -> Response {
+    let mut store = state.rag_store.lock().unwrap();
+    match store.delete_document(&id) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(err) => rag_error_response(err),
+    }
+}
+
+async fn api_rag_toggle(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+    body: Option<Json<RagToggleReq>>,
+) -> Response {
+    let desired = body.and_then(|Json(req)| req.enabled);
+    let mut store = state.rag_store.lock().unwrap();
+    match store.toggle_document(&id, desired) {
+        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Err(err) => rag_error_response(err),
+    }
+}
+
+async fn api_rag_query(
+    State(state): State<MockServerState>,
+    Json(req): Json<RagQueryRequest>,
+) -> Json<RagQueryResult> {
+    let store = state.rag_store.lock().unwrap();
+    Json(store.query(&req))
+}
+
+async fn api_rag_context(
+    State(state): State<MockServerState>,
+    Json(req): Json<RagContextRequest>,
+) -> Json<RagContextBlock> {
+    let store = state.rag_store.lock().unwrap();
+    Json(store.build_context(&req))
+}
+
+async fn api_rag_export(
+    State(state): State<MockServerState>,
+    Query(q): Query<RagExportQuery>,
+) -> Json<RagExport> {
+    let store = state.rag_store.lock().unwrap();
+    if q.format.as_deref() == Some("markdown") {
+        Json(store.export_markdown())
+    } else {
+        Json(store.export_json())
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3255,5 +3396,140 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(del_res.status(), StatusCode::NO_CONTENT);
+    }
+
+    #[tokio::test]
+    async fn mcp_plugin_toggle_persists_across_fetches_and_404s_unknown_id() {
+        let base = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let initial: serde_json::Value = client
+            .get(format!("{base}/api/mcp/plugins"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let plugins = initial["plugins"].as_array().unwrap();
+        assert!(!plugins.is_empty());
+        let target_id = plugins[0]["id"].as_str().unwrap().to_string();
+        let initial_enabled = plugins[0]["enabled"].as_bool().unwrap();
+
+        let toggled: serde_json::Value = client
+            .post(format!("{base}/api/mcp/plugins/{target_id}/toggle"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(toggled["plugin"]["enabled"].as_bool().unwrap(), !initial_enabled);
+
+        // Subsequent GET reflects persisted toggle state
+        let after: serde_json::Value = client
+            .get(format!("{base}/api/mcp/plugins"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let found = after["plugins"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"].as_str() == Some(target_id.as_str()))
+            .unwrap();
+        assert_eq!(found["enabled"].as_bool().unwrap(), !initial_enabled);
+
+        // Unknown plugin id returns 404
+        let missing = client
+            .post(format!("{base}/api/mcp/plugins/does-not-exist/toggle"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn rag_endpoints_support_add_query_toggle_context_export_and_delete() {
+        let base = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let created: RagDocument = client
+            .post(format!("{base}/api/rag/documents"))
+            .json(&serde_json::json!({
+                "id": "release-runbook",
+                "title": "Release Runbook",
+                "source_path": "ops/release.md",
+                "content": "Always run cargo test --workspace and playwright e2e before tagging a release.",
+                "scope": "global",
+                "tags": ["ops", "release"]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(created.id, "release-runbook");
+        assert_eq!(created.chunk_count, 1);
+
+        let query_res: RagQueryResult = client
+            .post(format!("{base}/api/rag/query"))
+            .json(&serde_json::json!({ "query": "playwright e2e tagging release" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!query_res.hits.is_empty());
+        assert_eq!(query_res.hits[0].citation_id, "[release-runbook#c1]");
+
+        // Context respects temporary_chat suppression
+        let suppressed: RagContextBlock = client
+            .post(format!("{base}/api/rag/context"))
+            .json(&serde_json::json!({ "query": "playwright release", "temporary_chat": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(suppressed.suppressed);
+        assert!(suppressed.markdown.is_empty());
+
+        // Toggle disables document from retrieval
+        let toggled: RagDocument = client
+            .post(format!("{base}/api/rag/documents/release-runbook/toggle"))
+            .json(&serde_json::json!({ "enabled": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(!toggled.enabled);
+
+        let export_md: RagExport = client
+            .get(format!("{base}/api/rag/export?format=markdown"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(export_md.format, "markdown");
+        assert!(export_md.content.contains("[release-runbook#c1]"));
+
+        let del_status = client
+            .delete(format!("{base}/api/rag/documents/release-runbook"))
+            .send()
+            .await
+            .unwrap()
+            .status();
+        assert_eq!(del_status, StatusCode::OK);
     }
 }

@@ -3,6 +3,7 @@ pub mod context;
 pub mod diff;
 pub mod gating;
 pub mod hooks;
+pub mod rag;
 pub mod plan;
 pub mod queue;
 pub mod review;
@@ -90,6 +91,12 @@ pub use review::{
     ReviewFinding, ReviewMode, ReviewSeverity, ReviewVerdict, MAX_REVIEW_CONTENT_CHARS,
 };
 
+pub use rag::{
+    chunk_document, estimate_rag_tokens, tokenize_rag_text, AddRagDocumentInput, RagChunk,
+    RagCitationHit, RagContextBlock, RagContextRequest, RagDocument, RagError, RagExport,
+    RagQueryRequest, RagQueryResult, RagScope, RagStore, DEFAULT_RAG_CONTEXT_MAX_TOKENS,
+    DEFAULT_RAG_TOP_K, MAX_RAG_CONTENT_CHARS, MAX_RAG_DOCUMENTS, MAX_RAG_TITLE_CHARS,
+};
 pub use hooks::{
     audit_hook, glob_match, CreateHookInput, HookAction, HookAuditFinding, HookAuditSeverity,
     HookDefinition, HookError, HookEvalDecision, HookEvaluationRequest, HookEvaluationResult,

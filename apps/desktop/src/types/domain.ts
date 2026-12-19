@@ -801,3 +801,65 @@ export interface HookExport {
   byte_size: number;
   content: string;
 }
+
+export type RagScope = "global" | "project";
+
+export interface RagDocument {
+  id: string;
+  title: string;
+  source_path: string | null;
+  content: string;
+  scope: RagScope;
+  project_id: string | null;
+  enabled: boolean;
+  tags: string[];
+  chunk_count: number;
+  token_estimate: number;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface AddRagDocumentPayload {
+  id?: string;
+  title: string;
+  source_path?: string | null;
+  content: string;
+  scope: RagScope;
+  project_id?: string | null;
+  enabled?: boolean;
+  tags?: string[];
+}
+
+export interface RagCitationHit {
+  citation_id: string;
+  doc_id: string;
+  doc_title: string;
+  source_path: string | null;
+  chunk_index: number;
+  score: number;
+  snippet: string;
+  matched_terms: string[];
+  token_estimate: number;
+}
+
+export interface RagQueryResult {
+  query: string;
+  hits: RagCitationHit[];
+  searched_docs: number;
+  searched_chunks: number;
+}
+
+export interface RagContextBlock {
+  markdown: string;
+  citations: RagCitationHit[];
+  token_estimate: number;
+  suppressed: boolean;
+  suppression_reason: string | null;
+}
+
+export interface RagExport {
+  format: string;
+  content: string;
+  doc_count: number;
+  chunk_count: number;
+}

@@ -5675,3 +5675,222 @@ button.token-pill.context-budget-pill:hover {
   color: var(--text-muted);
   margin: 2px 0 6px;
 }
+
+/* Upgraded MCP Plugins View controls & badges */
+.plugins-filter-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+.plugins-filter-pill {
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg-elevated);
+  color: var(--text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+.plugins-filter-pill.active {
+  background: var(--accent);
+  color: #ffffff;
+  border-color: var(--accent);
+}
+.plugin-status-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  margin-left: 6px;
+}
+.plugin-status-badge.connected {
+  background: rgba(34, 197, 94, 0.14);
+  color: #22c55e;
+}
+.plugin-status-badge.disabled {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-muted);
+}
+.plugin-badges-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+/* Local Knowledge Base & Cited RAG Studio Drawer */
+.rag-drawer-panel {
+  width: min(860px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.rag-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rag-drawer-body {
+  padding: 16px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.rag-section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.rag-section-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-primary);
+  margin: 0;
+}
+.rag-temp-banner {
+  margin: 10px 20px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.rag-error-banner {
+  margin: 10px 20px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(239, 68, 68, 0.14);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #ef4444;
+  font-size: 12px;
+}
+.rag-notice-banner {
+  margin: 10px 20px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: rgba(34, 197, 94, 0.12);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  color: var(--text-primary);
+  font-size: 12px;
+}
+.rag-query-form {
+  display: flex;
+  gap: 8px;
+}
+.rag-query-form .text-input {
+  flex: 1;
+}
+.rag-hits-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rag-hits-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.rag-hit-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 10px 12px;
+  background: var(--bg-elevated);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rag-hit-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.rag-hit-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.rag-citation-tag {
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border);
+  font-size: 12px;
+}
+.rag-hit-snippet {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+}
+.rag-hit-terms {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.rag-add-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rag-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+.rag-content-textarea {
+  resize: vertical;
+  font-family: inherit;
+}
+.rag-form-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.rag-docs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.rag-doc-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elevated);
+}
+.rag-doc-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.rag-doc-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.rag-doc-source {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.rag-doc-preview {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.rag-doc-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}

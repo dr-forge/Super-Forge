@@ -13,6 +13,7 @@ import { TranscriptDrawer, TranscriptDrawerTab } from "./components/TranscriptDr
 import { MemoryDrawer } from "./components/MemoryDrawer";
 import { CrossModelReviewDrawer } from "./components/CrossModelReviewDrawer";
 import { HooksDrawer } from "./components/HooksDrawer";
+import { RagDrawer } from "./components/RagDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -25,6 +26,8 @@ import {
 import {
   cleanupDictationPassA,
   fetchMemoryContext,
+  fetchRagContext,
+  toggleMcpPlugin,
   createRoutine,
   deleteRoutine,
   fetchHardware,
@@ -69,6 +72,7 @@ import {
   ActiveView,
   ArtifactItem,
   MemoryContextBlock,
+  RagCitationHit,
   CrossModelReviewReport,
   CatalogSlot,
   ChatMessageItem,
@@ -263,6 +267,7 @@ interface PersistedState {
   planMode?: boolean;
   autoCompactThreshold?: AutoCompactThreshold;
   dictationStyle?: DictationStyle;
+  mcpPluginOverrides?: Record<string, boolean>;
 }
 
 function loadPersisted(): PersistedState {
@@ -475,6 +480,21 @@ export function App() {
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
   const [reviewDrawerOpen, setReviewDrawerOpen] = useState(false);
   const [hooksDrawerOpen, setHooksDrawerOpen] = useState(false);
+  const [ragDrawerOpen, setRagDrawerOpen] = useState(false);
+  const [ragInitialQuery, setRagInitialQuery] = useState("");
+  const [mcpPluginOverrides, setMcpPluginOverrides] = useState<Record<string, boolean>>(
+    () => persisted.mcpPluginOverrides ?? {}
+  );
+
+  function handleToggleMcpPlugin(id: string) {
+    const current = mcpPlugins.find((p) => p.id === id);
+    const nextEnabled = current ? !current.enabled : true;
+    setMcpPlugins((prev) =>
+      prev.map((p) => (p.id === id ? { ...p, enabled: nextEnabled } : p))
+    );
+    setMcpPluginOverrides((prev) => ({ ...prev, [id]: nextEnabled }));
+    toggleMcpPlugin(id, nextEnabled).catch(() => {});
+  }
   const [reviewInitialTitle, setReviewInitialTitle] = useState("");
   const [reviewInitialContent, setReviewInitialContent] = useState("");
   const [reviewInitialFocus, setReviewInitialFocus] = useState("");
@@ -524,6 +544,7 @@ export function App() {
         autoCompactThreshold,
         planMode,
         dictationStyle,
+        mcpPluginOverrides,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -543,6 +564,7 @@ export function App() {
     autoCompactThreshold,
     planMode,
     dictationStyle,
+    mcpPluginOverrides,
   ]);
 
   useEffect(() => {
@@ -575,7 +597,20 @@ export function App() {
       });
 
     fetchMcpPlugins()
-      .then((plugins) => setMcpPlugins(plugins))
+      .then((plugins) => {
+        const overrides = persisted.mcpPluginOverrides ?? {};
+        const merged = plugins.map((p) =>
+          Object.prototype.hasOwnProperty.call(overrides, p.id)
+            ? { ...p, enabled: overrides[p.id] }
+            : p
+        );
+        setMcpPlugins(merged);
+        for (const p of merged) {
+          if (Object.prototype.hasOwnProperty.call(overrides, p.id)) {
+            toggleMcpPlugin(p.id, overrides[p.id]).catch(() => {});
+          }
+        }
+      })
       .catch(() => {});
 
     fetchSkills()
@@ -1472,6 +1507,11 @@ export function App() {
         setHooksDrawerOpen(true);
         return;
       }
+      if (cmd === "/rag") {
+        setRagInitialQuery(rawPrompt.slice(cmd.length).trim());
+        setRagDrawerOpen(true);
+        return;
+      }
     }
 
     // Polite capability gate if Auto-Delegate is selected without a Decision Model
@@ -1525,6 +1565,19 @@ export function App() {
         role: "system",
         content: memoryContextBlock.markdown.trim(),
       });
+    }
+    if (!activeSession.temporary) {
+      const ragBlock = await fetchRagContext({
+        query: prompt,
+        project_id: activeProjectId,
+        temporary_chat: false,
+      }).catch(() => null);
+      if (ragBlock && !ragBlock.suppressed && ragBlock.markdown.trim()) {
+        priorContext.push({
+          role: "system",
+          content: ragBlock.markdown.trim(),
+        });
+      }
     }
     for (const m of priorPath) {
       if (m.content.trim()) priorContext.push({ role: m.role, content: m.content });
@@ -2015,6 +2068,7 @@ export function App() {
       { id: "agent-memory", label: "Open Agent Memory Manager (/memory)", section: "Chat", onRun: () => setMemoryDrawerOpen(true) },
       { id: "cross-model-review", label: "Cross-Model Second-Opinion Review (/critique)", section: "Chat", onRun: () => openReviewDrawer() },
       { id: "lifecycle-hooks", label: "Open Lifecycle Hooks & Guardrails (/hooks)", section: "Chat", onRun: () => setHooksDrawerOpen(true) },
+    { id: "rag-studio", label: "Open Local Knowledge Base & Cited RAG (/rag)", section: "Chat", onRun: () => { setRagInitialQuery(""); setRagDrawerOpen(true); } },
       { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
@@ -2262,11 +2316,7 @@ export function App() {
           {activeView === "plugins" && (
             <PluginsView
               plugins={mcpPlugins}
-              onTogglePlugin={(id) =>
-                setMcpPlugins((prev) =>
-                  prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p))
-                )
-              }
+              onTogglePlugin={handleToggleMcpPlugin}
             />
           )}
 
@@ -2508,6 +2558,16 @@ export function App() {
                     data-testid="memory-header-pill"
                   >
                     Memory{memoryContextBlock ? ` (${memoryContextBlock.included_count})` : ""}
+                  </button>
+                  <button
+                    type="button"
+                    className="token-pill rag-header-pill"
+                    onClick={() => { setRagInitialQuery(""); setRagDrawerOpen(true); }}
+                    aria-label="Open Local Knowledge Base & Cited RAG"
+                    title="Open Local Knowledge Base & Cited RAG Studio (/rag)"
+                    data-testid="rag-header-pill"
+                  >
+                    RAG
                   </button>
                   <button
                     type="button"
@@ -2909,11 +2969,7 @@ export function App() {
         }}
         rulesSavedNotice={rulesSavedNotice}
         mcpPlugins={mcpPlugins}
-        onToggleMcpPlugin={(id) =>
-          setMcpPlugins((prev) =>
-            prev.map((p) => (p.id === id ? { ...p, enabled: !p.enabled } : p))
-          )
-        }
+        onToggleMcpPlugin={handleToggleMcpPlugin}
         dictationStyle={dictationStyle}
         onChangeDictationStyle={setDictationStyle}
         onTestDictationHud={() => {
@@ -3024,6 +3080,20 @@ export function App() {
       />
 
       <HooksDrawer open={hooksDrawerOpen} onClose={() => setHooksDrawerOpen(false)} />
+
+      <RagDrawer
+        open={ragDrawerOpen}
+        activeProjectId={activeProjectId}
+        activeProjectName={projects.find((p) => p.id === activeProjectId)?.name ?? "Super Forge"}
+        isTemporaryChat={Boolean(activeSession?.temporary)}
+        initialQuery={ragInitialQuery}
+        onInsertCitation={(hit: RagCitationHit) => {
+          const ref = `Cite ${hit.citation_id} (${hit.doc_title}): "${hit.snippet.slice(0, 140)}"`;
+          setInput((prev) => (prev.trim() ? `${prev.trim()}\n${ref}` : ref));
+          setRagDrawerOpen(false);
+        }}
+        onClose={() => setRagDrawerOpen(false)}
+      />
 
       <CrossModelReviewDrawer
         open={reviewDrawerOpen}
