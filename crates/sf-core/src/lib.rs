@@ -1,4 +1,5 @@
 pub mod compare;
+pub mod context;
 pub mod diff;
 pub mod gating;
 pub mod plan;
@@ -48,4 +49,9 @@ pub use slots::{
 pub use subagents::{
     build_subagent_batch_report, plan_subagent_tasks, SubAgentBatchReport, SubAgentRole,
     SubAgentRunResult, SubAgentStatus, SubAgentTask,
+};
+pub use context::{
+    compact_context, compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
+    ContextBudgetRequest, ContextBudgetStatus, ContextError, ContextTurn,
+    DEFAULT_KEEP_RECENT_MESSAGES,
 };

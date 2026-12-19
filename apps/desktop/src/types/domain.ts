@@ -190,6 +190,8 @@ export interface ChatSessionItem {
   /** Temporary (No-Memory) chat: workspace rules & memory are not sent to the model. */
   temporary?: boolean;
   checkpoints: ChatCheckpoint[];
+  /** Pre-compaction state kept for one-click restore. */
+  compactionSnapshot?: CompactionSnapshot | null;
 }
 
 export interface McpPluginItem {
@@ -383,3 +385,44 @@ export interface ModelComparisonReport {
 
 export const COMPARISON_MIN_MODELS = 2;
 export const COMPARISON_MAX_MODELS = 4;
+
+export interface ContextTurn {
+  role: string;
+  content: string;
+}
+
+export type ContextBudgetStatus = "healthy" | "warning" | "critical";
+
+export interface ContextBudget {
+  rules_tokens: number;
+  user_tokens: number;
+  assistant_tokens: number;
+  total_tokens: number;
+  window_tokens: number;
+  auto_compact_threshold_percent: number;
+  auto_compact_threshold_tokens: number;
+  usage_percent: number;
+  remaining_tokens: number;
+  status: ContextBudgetStatus;
+  should_recommend_compact: boolean;
+}
+
+export interface CompactionResult {
+  tokens_before: number;
+  tokens_after: number;
+  tokens_saved: number;
+  compacted_count: number;
+  kept_count: number;
+  summary_markdown: string;
+  kept_messages: ContextTurn[];
+}
+
+/** Auto-compact warning threshold choices (percent of window; 0 = Off). */
+export type AutoCompactThreshold = 50 | 75 | 90 | 0;
+
+/** Conversation state captured right before a compaction, for one-click restore. */
+export interface CompactionSnapshot {
+  messages: ChatMessageItem[];
+  activeHeadId: string | null;
+  checkpoints: ChatCheckpoint[];
+}

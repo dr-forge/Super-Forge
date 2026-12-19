@@ -5,6 +5,7 @@ import { CommandPalette, PaletteAction } from "./components/CommandPalette";
 import { Composer, SLASH_COMMANDS } from "./components/Composer";
 import { DictationHud } from "./components/DictationHud";
 import { ModelCompareDrawer } from "./components/ModelCompareDrawer";
+import { ContextCompactDrawer } from "./components/ContextCompactDrawer";
 import { RewindDrawer } from "./components/RewindDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
@@ -31,6 +32,7 @@ import {
   parseExecutionPlan,
   planCheckpointRewind,
   resolveConversationBranch,
+  fetchContextBudget,
   routeTaskViaDecisionModel,
   runRoutineNow,
   streamChatCompletion,
@@ -64,6 +66,9 @@ import {
   ModelComparisonCandidate,
   ChatCheckpoint,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
+  AutoCompactThreshold,
+  CompactionResult,
+  ContextBudget,
   effectiveMaxOutputTokens,
   REASONING_EFFORT_LABELS,
   ReasoningEffort,
@@ -229,6 +234,7 @@ interface PersistedState {
   persistentMode?: boolean;
   rules?: WorkspaceRulesItem;
   planMode?: boolean;
+  autoCompactThreshold?: AutoCompactThreshold;
 }
 
 function loadPersisted(): PersistedState {
@@ -334,7 +340,13 @@ export function App() {
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareInitialPrompt, setCompareInitialPrompt] = useState("");
   const [subAgentsRunningProjectId, setSubAgentsRunningProjectId] = useState<string | null>(null);
-  const [totalTokens, setTotalTokens] = useState(0);
+  const [contextDrawerOpen, setContextDrawerOpen] = useState(false);
+  const [contextFocus, setContextFocus] = useState("");
+  const [autoCompactThreshold, setAutoCompactThreshold] = useState<AutoCompactThreshold>(() => {
+    const v = persisted.autoCompactThreshold;
+    return v === 50 || v === 75 || v === 90 || v === 0 ? v : 75;
+  });
+  const [contextBudget, setContextBudget] = useState<ContextBudget | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
 
   const [slots, setSlots] = useState<ModelSlotsConfig>(persisted.slots ?? INITIAL_SLOTS);
@@ -448,6 +460,7 @@ export function App() {
         reasoningEffort,
         persistentMode,
         rules,
+        autoCompactThreshold,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -464,6 +477,7 @@ export function App() {
     reasoningEffort,
     persistentMode,
     rules,
+    autoCompactThreshold,
   ]);
 
   useEffect(() => {
@@ -667,44 +681,84 @@ export function App() {
     [activeSession, activeMessages, stopActiveStream, updateActiveSession]
   );
 
-  const handleCompactSession = useCallback(() => {
-    if (!activeSession || activeMessages.length === 0) return false;
-    const count = activeMessages.length;
-    const userPrompts = activeMessages
-      .filter((m) => m.role === "user")
-      .map((m) => m.content.replace(/\s+/g, " ").trim().slice(0, 80));
-    const lastAssistant = [...activeMessages]
-      .reverse()
-      .find((m) => m.role === "assistant" && m.modelUsed !== "super-forge");
-    const recapLines = [
-      `Compacted ${count} messages into a context recap (project scope, reasoning effort, and persistent mode preserved):`,
-      ...(userPrompts.length > 0
-        ? [`- Topics covered: ${userPrompts.slice(-3).join(" | ")}`]
-        : []),
-      ...(lastAssistant
-        ? [`- Latest conclusion: ${lastAssistant.content.replace(/\s+/g, " ").trim().slice(0, 160)}`]
-        : []),
-    ];
-    const recapId = newNodeId();
-    updateActiveSession((s) => ({
-      ...s,
-      updatedAt: nowLabel(),
-      checkpoints: [],
-      activeHeadId: recapId,
-      messages: [
-        {
-          id: recapId,
-          parentId: null,
+  const openContextDrawer = useCallback((focus = "") => {
+    setContextFocus(focus);
+    setContextDrawerOpen(true);
+  }, []);
+
+  const closeContextDrawer = useCallback(() => setContextDrawerOpen(false), []);
+
+  // Replaces the active branch with the compacted summary + kept recent messages, saving the
+  // pre-compaction tree so it can be restored in one click. Inactive sibling branches are kept.
+  const handleApplyCompaction = useCallback(
+    (result: CompactionResult, keepRecent: number) => {
+      if (!activeSession) return;
+      stopActiveStream();
+      updateActiveSession((s) => {
+        const path = activeBranchMessages(s.messages, s.activeHeadId);
+        if (path.length <= keepRecent) return s;
+        const olderIds = new Set(path.slice(0, path.length - keepRecent).map((m) => m.id));
+        const kept = path.slice(path.length - keepRecent);
+        const summaryId = newNodeId();
+        const summaryParent = path[0].parentId ?? null;
+        const now = Date.now();
+        const relinked = new Map<string, string | null>();
+        kept.forEach((m, i) => relinked.set(m.id, i === 0 ? summaryId : kept[i - 1].id));
+        const messages: ChatMessageItem[] = s.messages
+          .filter((m) => !olderIds.has(m.id))
+          .map((m) => {
+            const parentId = relinked.get(m.id);
+            if (parentId !== undefined) return { ...m, parentId };
+            // Siblings of a removed older message re-attach where the summary now sits.
+            if (m.parentId && olderIds.has(m.parentId)) return { ...m, parentId: summaryParent };
+            return m;
+          });
+        messages.push({
+          id: summaryId,
+          parentId: summaryParent,
+          createdAtMs: (kept[0]?.createdAtMs ?? now) - 1,
           role: "assistant",
-          content: recapLines.join("\n"),
+          content: result.summary_markdown,
           modelUsed: "super-forge",
           timestamp: nowLabel(),
-        },
-      ],
-    }));
-    setRewindNotice(null);
-    return true;
-  }, [activeSession, activeMessages, updateActiveSession]);
+        });
+        return {
+          ...s,
+          messages,
+          activeHeadId: kept.length > 0 ? kept[kept.length - 1].id : summaryId,
+          compactionSnapshot: {
+            messages: s.messages,
+            activeHeadId: s.activeHeadId ?? null,
+            checkpoints: s.checkpoints,
+          },
+          updatedAt: nowLabel(),
+        };
+      });
+      setContextDrawerOpen(false);
+      setRewindNotice(
+        `Compacted ${result.compacted_count} earlier message${result.compacted_count === 1 ? "" : "s"} into a summary, kept ${result.kept_count} recent (saved ~${result.tokens_saved.toLocaleString()} tokens). Use Restore Pre-Compaction Snapshot to undo.`
+      );
+    },
+    [activeSession, stopActiveStream, updateActiveSession]
+  );
+
+  const handleRestoreCompaction = useCallback(() => {
+    if (!activeSession?.compactionSnapshot) return;
+    stopActiveStream();
+    updateActiveSession((s) => {
+      const snap = s.compactionSnapshot;
+      if (!snap) return s;
+      return {
+        ...s,
+        messages: snap.messages,
+        activeHeadId: snap.activeHeadId,
+        checkpoints: snap.checkpoints,
+        compactionSnapshot: null,
+        updatedAt: nowLabel(),
+      };
+    });
+    setRewindNotice("Restored the conversation to its pre-compaction state.");
+  }, [activeSession, stopActiveStream, updateActiveSession]);
 
   const handleBranchSession = useCallback(
     (systemNote?: string) => {
@@ -1099,9 +1153,7 @@ export function App() {
         return;
       }
       if (cmd === "/compact") {
-        if (!handleCompactSession()) {
-          appendSystemNote("Nothing to compact in an empty chat.");
-        }
+        openContextDrawer(rawPrompt.replace(/^\S+/, "").trim());
         return;
       }
       if (cmd === "/settings") {
@@ -1332,7 +1384,6 @@ export function App() {
         result.planMode || effectivePlanMode
           ? await parseExecutionPlan(result.content, rawPrompt.slice(0, 60))
           : undefined;
-      setTotalTokens((t) => t + result.totalTokens);
 
       setSessions((prev) =>
         prev.map((s) => {
@@ -1543,7 +1594,7 @@ export function App() {
       { id: "subagents", label: "Dispatch Parallel Sub-Agents", section: "Chat", onRun: () => setSubAgentsOpen(true) },
       { id: "compare", label: "Compare models side-by-side (/compare)", section: "Chat", onRun: () => openCompare() },
       { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", onRun: () => setPlanMode((v) => !v) },
-      { id: "compact", label: "Compact conversation context (/compact)", section: "Chat", onRun: () => { handleCompactSession(); } },
+      { id: "compact", label: "Compact context (/compact)", section: "Chat", onRun: () => openContextDrawer() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
         const preview = lastMsg
@@ -1566,22 +1617,39 @@ export function App() {
         };
       }),
     ],
-    [handleNewChat, openSettings, handleBranchSession, handleCreateCheckpoint, handleCompactSession, planMode, sessions]
+    [handleNewChat, openSettings, handleBranchSession, handleCreateCheckpoint, openContextDrawer, planMode, sessions]
   );
 
-  const sessionContextTokens = useMemo(() => {
-    if (!activeSession || activeMessages.length === 0) return 0;
-    const est = activeMessages.reduce(
-      (sum, m) => sum + Math.max(12, Math.ceil(m.content.length / 4)),
-      0
-    );
-    return Math.max(est, totalTokens);
-  }, [activeSession, totalTokens]);
+  // Exact startup Rules & Memory block injected ahead of the active branch (empty for temporary chats).
+  const startupRulesText = useMemo(() => {
+    if (!activeSession || activeSession.temporary || !rules.content.trim()) return "";
+    return "Workspace rules & memory (" + rules.filename + "):\n" + rules.content.trim();
+  }, [activeSession, rules]);
 
-  const contextUsagePct = Math.min(
-    100,
-    (sessionContextTokens / DEFAULT_CONTEXT_WINDOW_TOKENS) * 100
+  const activeContextTurns = useMemo(
+    () => activeMessages.map((m) => ({ role: m.role, content: m.content })),
+    [activeMessages]
   );
+
+  // Live context budget from sf-core (Tauri IPC or mock server), scoped to this chat's active branch.
+  useEffect(() => {
+    let cancelled = false;
+    fetchContextBudget({
+      rules_text: startupRulesText,
+      messages: activeContextTurns,
+      window_tokens: DEFAULT_CONTEXT_WINDOW_TOKENS,
+      auto_compact_threshold_percent: autoCompactThreshold,
+    })
+      .then((b) => {
+        if (!cancelled) setContextBudget(b);
+      })
+      .catch(() => {
+        if (!cancelled) setContextBudget(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [startupRulesText, activeContextTurns, autoCompactThreshold]);
 
   const projectActivity = useMemo<Record<string, ProjectActivitySummary>>(() => {
     const map: Record<string, ProjectActivitySummary> = {};
@@ -1634,7 +1702,6 @@ export function App() {
           : s
       )
     );
-    setTotalTokens((prev) => prev + report.total_tokens);
     setActiveView("chat");
   };
 
@@ -1993,17 +2060,44 @@ export function App() {
                   >
                     Rewind{activeSession.checkpoints.length > 0 ? ` (${activeSession.checkpoints.length})` : ""}
                   </button>
-                  {sessionContextTokens > 0 && (
-                    <span
-                      className={`token-pill ${contextUsagePct >= 75 ? "warn" : ""}`}
-                      title={`Estimated context usage: ${sessionContextTokens.toLocaleString()} / ${DEFAULT_CONTEXT_WINDOW_TOKENS.toLocaleString()} tokens (run /compact to summarize)`}
+                  {contextBudget && (activeMessages.length > 0 || contextBudget.rules_tokens > 0) && (
+                    <button
+                      type="button"
+                      className={`token-pill context-budget-pill ${contextBudget.status}`}
+                      data-status={contextBudget.status}
+                      onClick={() => openContextDrawer()}
+                      aria-label="Open Context & Compaction"
+                      title={`Context window: ${contextBudget.total_tokens.toLocaleString()} / ${contextBudget.window_tokens.toLocaleString()} tokens (${contextBudget.usage_percent}%) — startup Rules & Memory ${contextBudget.rules_tokens.toLocaleString()}, user turns ${contextBudget.user_tokens.toLocaleString()}, assistant turns ${contextBudget.assistant_tokens.toLocaleString()}. Click to open Context & Compaction.`}
                       data-testid="context-budget-pill"
                     >
-                      {sessionContextTokens} tok · {contextUsagePct < 0.1 ? "<0.1" : contextUsagePct.toFixed(1)}% ctx
-                    </span>
+                      <span className="context-budget-dot" aria-hidden="true" />
+                      {contextBudget.total_tokens.toLocaleString()} / {contextBudget.window_tokens.toLocaleString()} ·{" "}
+                      {contextBudget.usage_percent < 0.1 && contextBudget.total_tokens > 0
+                        ? "<0.1"
+                        : contextBudget.usage_percent}% ctx
+                      {contextBudget.rules_tokens > 0 && (
+                        <span className="context-budget-startup" data-testid="context-budget-pill-startup">
+                          · startup {contextBudget.rules_tokens.toLocaleString()}
+                        </span>
+                      )}
+                    </button>
                   )}
                 </div>
               </header>
+
+              {activeSession?.compactionSnapshot && (
+                <div className="rewind-status-banner compaction-snapshot-banner" role="status" data-testid="compaction-snapshot-banner">
+                  <span>Pre-compaction snapshot saved — restore the original history in one click.</span>
+                  <button
+                    type="button"
+                    className="secondary-btn"
+                    onClick={handleRestoreCompaction}
+                    data-testid="restore-compaction-btn"
+                  >
+                    Restore Pre-Compaction Snapshot
+                  </button>
+                </div>
+              )}
 
               {rewindNotice && (
                 <div className="rewind-status-banner" role="status" data-testid="rewind-status-banner">
@@ -2395,6 +2489,20 @@ export function App() {
         planMode={planMode}
         onAdopt={handleAdoptComparison}
         onClose={() => setCompareOpen(false)}
+      />
+
+      <ContextCompactDrawer
+        open={contextDrawerOpen}
+        rulesText={startupRulesText}
+        messages={activeContextTurns}
+        windowTokens={DEFAULT_CONTEXT_WINDOW_TOKENS}
+        threshold={autoCompactThreshold}
+        initialFocus={contextFocus}
+        hasSnapshot={Boolean(activeSession?.compactionSnapshot)}
+        onThresholdChange={setAutoCompactThreshold}
+        onApply={handleApplyCompaction}
+        onRestore={handleRestoreCompaction}
+        onClose={closeContextDrawer}
       />
 
       <RewindDrawer

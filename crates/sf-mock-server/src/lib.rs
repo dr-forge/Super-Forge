@@ -25,7 +25,9 @@ use sf_core::{
     RoutineRunStatus, RoutineSafetyPolicy, SubAgentBatchReport, SubAgentRole, SubAgentRunResult,
     SkillExpansion, SkillRegistry, SkillScope, SubAgentStatus, SubAgentTask,
     WorkspaceRules, BranchAction, BranchView, MessageNode, session_from_nodes,
-    run_simulated_comparison, ComparisonSimOptions, ModelComparisonReport,
+    run_simulated_comparison, ComparisonSimOptions, ModelComparisonReport, compact_context,
+    compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
+    ContextBudgetRequest,
 };
 use sf_decision::resolve_plan_mode_effort;
 use sf_dictation::pass_a_deterministic;
@@ -97,6 +99,8 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/skills/expand", post(api_expand_skill))
         .route("/api/workspace/rules", get(api_workspace_rules))
         .route("/api/compare", post(api_compare))
+        .route("/api/context/budget", post(api_context_budget))
+        .route("/api/context/compact", post(api_context_compact))
         .layer(cors)
         .with_state(state)
 }
@@ -1108,6 +1112,28 @@ async fn api_compare(
     })
 }
 
+type ApiError = (StatusCode, Json<serde_json::Value>);
+
+fn context_bad_request(msg: String) -> ApiError {
+    (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg })))
+}
+
+/// Live context window budget: startup rules & memory vs user/assistant turns.
+async fn api_context_budget(Json(req): Json<ContextBudgetRequest>) -> Result<Json<ContextBudget>, ApiError> {
+    compute_context_budget(&req)
+        .map(Json)
+        .map_err(|e| context_bad_request(e.to_string()))
+}
+
+/// Deterministic on-demand compaction (/compact) keeping the most recent messages verbatim.
+async fn api_context_compact(
+    Json(req): Json<CompactionRequest>,
+) -> Result<Json<CompactionResult>, ApiError> {
+    compact_context(&req)
+        .map(Json)
+        .map_err(|e| context_bad_request(e.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1908,5 +1934,90 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(empty_prompt.status(), 400);
+    }
+
+    #[tokio::test]
+    async fn context_budget_and_compact_endpoints_report_tokens_and_400_on_invalid_input() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let budget = client
+            .post(format!("{base_url}/api/context/budget"))
+            .json(&serde_json::json!({
+                "rules_text": "r".repeat(400),
+                "messages": [
+                    { "role": "user", "content": "u".repeat(40) },
+                    { "role": "assistant", "content": "a".repeat(80) }
+                ],
+                "window_tokens": 1000,
+                "auto_compact_threshold_percent": 10
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(budget.status(), 200);
+        let budget: serde_json::Value = budget.json().await.unwrap();
+        assert_eq!(budget["rules_tokens"], 100);
+        assert_eq!(budget["user_tokens"], 10);
+        assert_eq!(budget["assistant_tokens"], 20);
+        assert_eq!(budget["total_tokens"], 130);
+        assert_eq!(budget["usage_percent"], 13.0);
+        assert_eq!(budget["remaining_tokens"], 870);
+        assert_eq!(budget["auto_compact_threshold_tokens"], 100);
+        assert_eq!(budget["status"], "warning");
+        assert_eq!(budget["should_recommend_compact"], true);
+
+        let bad_budget = client
+            .post(format!("{base_url}/api/context/budget"))
+            .json(&serde_json::json!({ "window_tokens": 0 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad_budget.status(), 400);
+
+        let long = "Details about constraints. ".repeat(20);
+        let compact = client
+            .post(format!("{base_url}/api/context/compact"))
+            .json(&serde_json::json!({
+                "messages": [
+                    { "role": "user", "content": format!("Migrate auth. {long}") },
+                    { "role": "assistant", "content": format!("Decision: signed cookies. {long}") },
+                    { "role": "user", "content": format!("Add tests. {long}") },
+                    { "role": "assistant", "content": "Tests added." },
+                    { "role": "user", "content": "Update docs." }
+                ],
+                "keep_recent": 2,
+                "focus": "focus on the auth migration"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(compact.status(), 200);
+        let compact: serde_json::Value = compact.json().await.unwrap();
+        assert_eq!(compact["compacted_count"], 3);
+        assert_eq!(compact["kept_count"], 2);
+        assert_eq!(compact["kept_messages"][1]["content"], "Update docs.");
+        assert!(compact["tokens_saved"].as_u64().unwrap() > 0);
+        let summary = compact["summary_markdown"].as_str().unwrap();
+        assert!(summary.contains("- Focus: focus on the auth migration"));
+        assert!(summary.contains("Migrate auth."));
+
+        let too_short = client
+            .post(format!("{base_url}/api/context/compact"))
+            .json(&serde_json::json!({ "messages": [{ "role": "user", "content": "hi" }], "keep_recent": 2 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(too_short.status(), 400);
+        let err: serde_json::Value = too_short.json().await.unwrap();
+        assert!(err["error"].as_str().unwrap().contains("not enough messages"));
+
+        let zero_keep = client
+            .post(format!("{base_url}/api/context/compact"))
+            .json(&serde_json::json!({ "messages": [], "keep_recent": 0 }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(zero_keep.status(), 400);
     }
 }
