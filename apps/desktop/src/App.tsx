@@ -6,6 +6,7 @@ import { Composer, SLASH_COMMANDS } from "./components/Composer";
 import { DictationHud } from "./components/DictationHud";
 import { ModelCompareDrawer } from "./components/ModelCompareDrawer";
 import { ContextCompactDrawer } from "./components/ContextCompactDrawer";
+import { CommandTerminalDrawer } from "./components/CommandTerminalDrawer";
 import { RewindDrawer } from "./components/RewindDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
@@ -52,6 +53,8 @@ import {
   CatalogSlot,
   ChatMessageItem,
   ChatSessionItem,
+  CommandAuditEntry,
+  CommandExecutionPolicy,
   DictationState,
   DictationStyle,
   ExecutionPlan,
@@ -341,6 +344,10 @@ export function App() {
   const [compareInitialPrompt, setCompareInitialPrompt] = useState("");
   const [subAgentsRunningProjectId, setSubAgentsRunningProjectId] = useState<string | null>(null);
   const [contextDrawerOpen, setContextDrawerOpen] = useState(false);
+  const [commandTerminalOpen, setCommandTerminalOpen] = useState(false);
+  const [commandTerminalInitial, setCommandTerminalInitial] = useState<string | undefined>(undefined);
+  const [commandPolicyMode, setCommandPolicyMode] = useState<CommandExecutionPolicy>("confirm_all");
+  const [commandAuditLog, setCommandAuditLog] = useState<CommandAuditEntry[]>([]);
   const [contextFocus, setContextFocus] = useState("");
   const [autoCompactThreshold, setAutoCompactThreshold] = useState<AutoCompactThreshold>(() => {
     const v = persisted.autoCompactThreshold;
@@ -680,6 +687,11 @@ export function App() {
     },
     [activeSession, activeMessages, stopActiveStream, updateActiveSession]
   );
+
+  const openCommandTerminal = useCallback((initialCmd?: string) => {
+    setCommandTerminalInitial(initialCmd?.trim() || undefined);
+    setCommandTerminalOpen(true);
+  }, []);
 
   const openContextDrawer = useCallback((focus = "") => {
     setContextFocus(focus);
@@ -1206,6 +1218,11 @@ export function App() {
         openCompare(rest || undefined);
         return;
       }
+      if (cmd === "/run") {
+        const rest = rawPrompt.slice(cmd.length).trim();
+        openCommandTerminal(rest || undefined);
+        return;
+      }
     }
 
     // Polite capability gate if Auto-Delegate is selected without a Decision Model
@@ -1595,6 +1612,7 @@ export function App() {
       { id: "compare", label: "Compare models side-by-side (/compare)", section: "Chat", onRun: () => openCompare() },
       { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", onRun: () => setPlanMode((v) => !v) },
       { id: "compact", label: "Compact context (/compact)", section: "Chat", onRun: () => openContextDrawer() },
+      { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
         const preview = lastMsg
@@ -2002,6 +2020,15 @@ export function App() {
                   </button>
                 </div>
                 <div className="chat-header-actions">
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => openCommandTerminal()}
+                    title="Open Sandboxed Command Runner & Safety Gate (/run)"
+                    data-testid="open-command-terminal-btn"
+                  >
+                    Terminal
+                  </button>
                   <button
                     type="button"
                     className="ghost-btn"
@@ -2503,6 +2530,17 @@ export function App() {
         onApply={handleApplyCompaction}
         onRestore={handleRestoreCompaction}
         onClose={closeContextDrawer}
+      />
+
+      <CommandTerminalDrawer
+        open={commandTerminalOpen}
+        workingDir={projects.find((p) => p.id === activeProjectId)?.path ?? "/workspace/super-forge"}
+        initialCommand={commandTerminalInitial}
+        policyMode={commandPolicyMode}
+        onChangePolicyMode={setCommandPolicyMode}
+        auditLog={commandAuditLog}
+        onRecordAudit={(entry) => setCommandAuditLog((prev) => [entry, ...prev].slice(0, 50))}
+        onClose={() => setCommandTerminalOpen(false)}
       />
 
       <RewindDrawer

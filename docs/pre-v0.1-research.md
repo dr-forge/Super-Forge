@@ -242,3 +242,22 @@
 4. **Bugfix: Context Meter Showed App-Wide Cumulative Usage**
    - Audit finding: the header context meter computed `Math.max(estimate, totalTokens)`, where `totalTokens` accumulated `usage.total_tokens` from every completion across all chats and sub-agent runs and never decreased, so a fresh chat could display hundreds of tokens of usage inherited from other chats, and the meter ignored the startup Rules & Memory overhead.
    - **Super Forge action**: The pill now shows the `sf-core` budget for the active chat only — startup Rules & Memory (skipped for Temporary chats) plus the active branch's turns — verified by the Playwright regression test "Context budget pill regression: usage is scoped to the active chat, not cumulative across chats" (fails on the pre-fix build with 294 vs the expected < 150).
+
+---
+
+## 14. Hourly Pass Research Updates — Dec 19, 2026 — 1:00 AM PST
+
+1. **Unchecked Destructive Commands, Prompt-Injection Exfiltration & Opaque Limits (Google Antigravity — Hacker News, 816 commenters)**
+   - Developers strongly warn about destructive and unchecked agent commands (such as accidental drive/file deletion and indirect prompt-injection data exfiltration) and contrast that unfavorably with tools like Gemini CLI that default to explicit command confirmation. Users also complain about silent quota/rate-limit cuts and unstable updates.
+   - Source: [Hacker Approved — Google Antigravity (Hacker News, 816 commenters)](https://hackerapproved.com/p/google-antigravity/)
+
+2. **Cloud File-Access Blast Radius & Opaque Background Footprint (Claude Cowork — Hacker News, 296 commenters)**
+   - Users recommend Claude Cowork for automating everyday office and workspace tasks, but warn against unrestricted cloud file access, prompt-injection exfiltration risks, and opaque background behavior (such as creating a 10GB VM bundle without warning).
+   - Source: [Hacker Approved — Claude Cowork (Hacker News, 296 commenters)](https://hackerapproved.com/p/claude-cowork/)
+
+3. **Explicit Workspace Trust & Command Confirmation Defaults (Gemini CLI & Claude Code)**
+   - Gemini CLI documents **Trusted Folders** (explicitly asking users to approve a folder before running full capabilities to prevent malicious code execution), and Anthropic's engineering post on Claude Code permission prompts highlights pairing explicit approval boundaries with structured, inspectable safety controls rather than silent auto-execution.
+   - Sources: [Gemini CLI — Trusted Folders](https://geminicli.com/docs/cli/trusted-folders/) · [Claude Blog — Beyond permission prompts: making Claude Code more secure and autonomous](https://claude.com/blog/beyond-permission-prompts-making-claude-code-more-secure-and-autonomous)
+   - **Super Forge action (bugfix)**: Fixed a false-positive pipe-to-shell substring bug in `sf-decision::deterministic_command_fast_path` and `sf-core::routines::evaluate_routine_prompt_safety` where `compact_pipes.contains("|sh")` falsely blocked harmless commands like `git log | sha256sum`, `cat Cargo.toml | shasum -a 256`, and `ls | shuf`, while missing `| /bin/sh`, `| env bash`, and `| zsh`; also guarded read-only `SAFE_PREFIXES` against write/exec flags like `git diff --output=...`.
+   - **Super Forge action (existing feature tweak)**: Upgraded the Composer `/` slash-command autocomplete with full keyboard navigation (`ArrowDown` / `ArrowUp` selection, `Tab` / `Enter` completion, `Escape` dismiss, `aria-selected` highlight) and registered `/run` in both the Composer palette and `sf-core::skills::RESERVED_SLASH_COMMANDS`.
+   - **Super Forge action (new feature)**: Shipped **Sandboxed Command Runner & Decision-Model Safety Gate** end-to-end across `sf-decision` (`assess_command_safety`, `run_sandboxed_command_simulated`, `CommandExecutionPolicy::{ConfirmAll, AutoReview}`, structured `CommandRiskLevel` and `CommandRiskCategory`, `CommandAuditEntry`), `sf-mock-server` (`POST /api/commands/review`, `POST /api/commands/run`), Tauri IPC (`review_command`, `run_sandboxed_command`), and `CommandTerminalDrawer` (defaulting to **Confirm All**, with optional **Auto-Review (Decision Model)**, risk category tags, explicit **Approve & Run** / **Deny** controls, hard-block enforcement, and an inspectable **Command Audit Log**; accessible via the chat header, Command Palette, and `/run <cmd>`).

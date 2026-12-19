@@ -27,6 +27,9 @@ import {
   SkillScope,
   WorkspaceRulesItem,
   ModelComparisonReport,
+  CommandAuditEntry,
+  CommandExecutionPolicy,
+  CommandSafetyAssessment,
   CompactionResult,
   ContextBudget,
   ContextTurn,
@@ -645,4 +648,42 @@ export async function compactConversationContext(input: {
   const invoke = tauriInvoke();
   if (invoke) return invoke<CompactionResult>("compact_conversation_context", { request: input });
   return postJson<CompactionResult>("/api/context/compact", input);
+}
+
+/** Decision-Model command safety review (Tauri IPC in desktop, mock server HTTP in web/Playwright). */
+export async function reviewCommand(input: {
+  command: string;
+  working_dir?: string;
+  policy_mode?: CommandExecutionPolicy;
+}): Promise<CommandSafetyAssessment> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<CommandSafetyAssessment>("review_command", {
+      command: input.command,
+      workingDir: input.working_dir,
+      policyMode: input.policy_mode,
+    });
+  }
+  return postJson<CommandSafetyAssessment>("/api/commands/review", input);
+}
+
+/** Strictly sandboxed command runner enforcing Confirm-All / Auto-Review and hard blocks. */
+export async function runSandboxedCommand(input: {
+  command: string;
+  working_dir?: string;
+  policy_mode?: CommandExecutionPolicy;
+  user_approved?: boolean;
+  denied_by_user?: boolean;
+}): Promise<CommandAuditEntry> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<CommandAuditEntry>("run_sandboxed_command", {
+      command: input.command,
+      workingDir: input.working_dir,
+      policyMode: input.policy_mode,
+      userApproved: input.user_approved,
+      deniedByUser: input.denied_by_user,
+    });
+  }
+  return postJson<CommandAuditEntry>("/api/commands/run", input);
 }
