@@ -474,3 +474,19 @@ export interface CommandAuditEntry {
   output_preview: string;
   duration_ms: number;
 }
+
+export interface QueuedPromptItem {
+  id: string;
+  session_id: string;
+  content: string;
+  attached_files: string[];
+  plan_mode: boolean;
+  created_at_ms: number;
+}
+
+export interface PromptQueueSnapshot {
+  session_id: string;
+  items: QueuedPromptItem[];
+  count: number;
+  paused: boolean;
+}

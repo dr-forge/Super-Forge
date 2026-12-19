@@ -1217,4 +1217,159 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.keyboard.press("Enter");
     await expect(page.getByTestId("command-terminal-drawer")).toBeVisible();
   });
+
+  test("Follow-Up Prompt Queue: queue while streaming, auto-drain FIFO, edit, reorder, Up-arrow recall, and Send now", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    // 1. Stage two prompts with /queue, edit one, reorder, and test ArrowUp recall
+    const input = page.getByTestId("prompt-input");
+    await input.fill("/queue First staged follow-up");
+    await input.press("Enter");
+    await expect(page.getByTestId("prompt-queue-tray")).toBeVisible();
+    await expect(page.getByTestId("queued-prompt-item")).toHaveCount(1);
+
+    await input.fill("/queue Second staged follow-up");
+    await input.press("Enter");
+    await expect(page.getByTestId("queued-prompt-item")).toHaveCount(2);
+
+    // Edit second item inline
+    await page.getByTestId("queue-edit-btn").nth(1).click();
+    await page.getByTestId("queue-edit-input").fill("Second staged edited");
+    await page.getByTestId("queue-edit-save-btn").click();
+    await expect(page.getByTestId("queued-prompt-item").nth(1)).toContainText("Second staged edited");
+
+    // Reorder second item to front (#1)
+    await page.getByTestId("queue-move-up-btn").first().click();
+    await expect(page.getByTestId("queued-prompt-item").first()).toContainText("Second staged edited");
+
+    // ArrowUp on empty input recalls the last queued item back into the composer
+    await input.click();
+    await expect(input).toHaveValue("");
+    await input.press("ArrowUp");
+    await expect(input).toHaveValue("First staged follow-up");
+    await expect(page.getByTestId("queued-prompt-item")).toHaveCount(1);
+
+    // Clear composer and test Pause / Clear
+    await input.fill("");
+    await page.getByTestId("queue-pause-btn").click();
+    await expect(page.getByTestId("queue-paused-pill")).toBeVisible();
+    await page.getByTestId("queue-clear-btn").click();
+    await expect(page.getByTestId("prompt-queue-tray")).toHaveCount(0);
+
+    // Resume queue before live streaming auto-drain test
+    await input.fill("/queue resume");
+    await input.press("Enter");
+
+    // 2. Intercept the first /v1/chat/completions call so we can queue a follow-up mid-stream
+    let releaseFirst!: () => void;
+    let firstIntercepted = false;
+    await page.route("**/v1/chat/completions", async (route) => {
+      if (!firstIntercepted) {
+        firstIntercepted = true;
+        await new Promise<void>((resolve) => {
+          releaseFirst = resolve;
+        });
+      }
+      await route.continue();
+    });
+
+    await input.fill("Primary turn before queue");
+    await input.press("Enter");
+    await expect(page.getByTestId("stop-stream-btn")).toBeVisible();
+
+    // While streaming, type a follow-up and press Enter to queue it
+    await input.fill("Auto-drained follow-up");
+    await expect(page.getByTestId("queue-prompt-btn")).toBeVisible();
+    await input.press("Enter");
+    await expect(page.getByTestId("prompt-queue-tray")).toBeVisible();
+    await expect(page.getByTestId("queued-prompt-item")).toHaveCount(1);
+    await expect(page.getByTestId("queued-prompt-item").first()).toContainText("Auto-drained follow-up");
+
+    // Release the first response -> queued follow-up automatically drains and completes
+    releaseFirst();
+    await expect(page.getByTestId("prompt-queue-tray")).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId("message-user")).toHaveCount(2, { timeout: 10_000 });
+    await expect(page.getByTestId("message-user").nth(1)).toContainText("Auto-drained follow-up");
+    await expect(page.getByTestId("message-assistant").nth(1)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("stop-stream-btn")).toHaveCount(0, { timeout: 10_000 });
+
+    await page.unroute("**/v1/chat/completions");
+  });
+
+  test("Streaming abort race regression: aborted stream finally does not clobber a newer active stream", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    let callCount = 0;
+    let releaseSecond!: () => void;
+    await page.route("**/v1/chat/completions", async (route) => {
+      callCount += 1;
+      if (callCount === 1) {
+        // Hold first request until aborted by Stop
+        await new Promise((resolve) => setTimeout(resolve, 4000));
+        await route.abort();
+        return;
+      }
+      if (callCount === 2) {
+        await new Promise<void>((resolve) => {
+          releaseSecond = resolve;
+        });
+      }
+      await route.continue();
+    });
+
+    const input = page.getByTestId("prompt-input");
+    await input.fill("First stream to abort");
+    await input.press("Enter");
+    await expect(page.getByTestId("stop-stream-btn")).toBeVisible();
+
+    // Abort first stream and immediately start a second stream
+    await page.getByTestId("stop-stream-btn").click();
+    await input.fill("Second stream must stay active");
+    await input.press("Enter");
+
+    // Stop button must remain visible while second stream is in flight
+    await expect(page.getByTestId("stop-stream-btn")).toBeVisible();
+    await page.waitForTimeout(150);
+    await expect(page.getByTestId("stop-stream-btn")).toBeVisible();
+
+    // Release second stream and verify clean completion
+    releaseSecond();
+    await expect(page.getByTestId("stop-stream-btn")).toHaveCount(0, { timeout: 10_000 });
+    await expect(page.getByTestId("message-assistant").last()).not.toContainText("Generation stopped.");
+
+    await page.unroute("**/v1/chat/completions");
+  });
+
+  test("Portable AGENTS.md export in Settings -> Rules & Memory includes exact size and workspace rules", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-tab-rules").click();
+
+    const agentsBtn = page.getByTestId("export-agents-md-btn");
+    await expect(agentsBtn).toBeVisible();
+    await expect(agentsBtn).toContainText(/Export AGENTS\.md \(\d+(\.\d+)? (B|KB)\)/);
+
+    const downloadPromise = page.waitForEvent("download");
+    await agentsBtn.click();
+    const download = await downloadPromise;
+    expect(download.suggestedFilename()).toBe("AGENTS.md");
+    const stream = await download.createReadStream();
+    expect(stream).not.toBeNull();
+    let body = "";
+    for await (const chunk of stream!) {
+      body += chunk.toString("utf8");
+    }
+    expect(body).toContain("Portable AGENTS.md exported from Super Forge");
+    expect(body).toContain("Super Forge Project Rules");
+  });
 });

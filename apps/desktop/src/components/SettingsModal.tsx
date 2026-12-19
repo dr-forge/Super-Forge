@@ -54,6 +54,13 @@ export function formatByteSize(bytes: number): string {
   return (bytes / 1024).toFixed(1) + " KB";
 }
 
+/** Builds a portable AGENTS.md export compatible with cross-harness agent instruction standards. */
+export function buildAgentsMdExport(rules: WorkspaceRulesItem): string {
+  const body = rules.content.trim();
+  const header = "<!-- Portable AGENTS.md exported from Super Forge (" + rules.filename + ") -->\n\n";
+  return body ? header + body + "\n" : header;
+}
+
 /** Serializes the Rules & Memory JSON export exactly as downloaded. */
 export function buildRulesJsonExport(rules: WorkspaceRulesItem, exportedAt: string): string {
   return JSON.stringify(
@@ -118,6 +125,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onTestDictationHud,
 }) => {
   const mdExportBytes = utf8ByteLength(rules.content);
+  const agentsMdExportBytes = utf8ByteLength(buildAgentsMdExport(rules));
   // ISO timestamps are fixed-length (24 chars), so this matches the downloaded JSON size.
   const jsonExportBytes = utf8ByteLength(buildRulesJsonExport(rules, new Date().toISOString()));
   const rulesLineCount = rules.content.trim() ? rules.content.replace(/\n$/, "").split("\n").length : 0;
@@ -416,6 +424,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() => downloadLocalFile(rules.filename, rules.content, "text/markdown")}
                     >
                       Export Markdown ({formatByteSize(mdExportBytes)})
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      data-testid="export-agents-md-btn"
+                      title="Export portable AGENTS.md compatible with Claude Code, Codex, and other agent harnesses"
+                      onClick={() =>
+                        downloadLocalFile("AGENTS.md", buildAgentsMdExport(rules), "text/markdown")
+                      }
+                    >
+                      Export AGENTS.md ({formatByteSize(agentsMdExportBytes)})
                     </button>
                     <button
                       type="button"

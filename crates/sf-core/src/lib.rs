@@ -3,6 +3,7 @@ pub mod context;
 pub mod diff;
 pub mod gating;
 pub mod plan;
+pub mod queue;
 pub mod routines;
 pub mod rules;
 pub mod session;
@@ -54,4 +55,8 @@ pub use context::{
     compact_context, compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
     ContextBudgetRequest, ContextBudgetStatus, ContextError, ContextTurn,
     DEFAULT_KEEP_RECENT_MESSAGES,
+};
+
+pub use queue::{
+    PromptQueue, PromptQueueSnapshot, QueueError, QueuedPrompt, MAX_QUEUED_PROMPTS,
 };

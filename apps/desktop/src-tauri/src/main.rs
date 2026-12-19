@@ -2,9 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use std::collections::HashMap;
+use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sf_core::{
+    PromptQueue, PromptQueueSnapshot, QueuedPrompt,
     apply_hunk_decisions, compute_line_diff, effective_max_output_tokens, evaluate_routine_prompt_safety,
     parse_plan_markdown as core_parse_plan_markdown,
     plan_checkpoint_rewind as core_plan_checkpoint_rewind, ArtifactDiff, CapabilityGate, ExecutionPlan, HunkDecision,
@@ -241,8 +243,133 @@ fn run_sandboxed_command(
     ))
 }
 
+
+#[tauri::command]
+fn list_prompt_queue(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+) -> PromptQueueSnapshot {
+    state.lock().unwrap().list(&session_id)
+}
+
+#[tauri::command]
+fn enqueue_prompt(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+    content: String,
+    attached_files: Option<Vec<String>>,
+    plan_mode: Option<bool>,
+) -> Result<PromptQueueSnapshot, String> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut guard = state.lock().unwrap();
+    guard
+        .enqueue(
+            &session_id,
+            &content,
+            attached_files.unwrap_or_default(),
+            plan_mode.unwrap_or(false),
+            now_ms,
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(guard.list(&session_id))
+}
+
+#[tauri::command]
+fn update_queued_prompt(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+    item_id: String,
+    content: Option<String>,
+    delta: Option<isize>,
+) -> Result<PromptQueueSnapshot, String> {
+    let mut guard = state.lock().unwrap();
+    if let Some(c) = content {
+        guard
+            .update(&session_id, &item_id, &c)
+            .map_err(|e| e.to_string())?;
+    }
+    if let Some(d) = delta {
+        guard
+            .move_item(&session_id, &item_id, d)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(guard.list(&session_id))
+}
+
+#[tauri::command]
+fn remove_queued_prompt(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+    item_id: String,
+) -> Result<PromptQueueSnapshot, String> {
+    let mut guard = state.lock().unwrap();
+    guard
+        .remove(&session_id, &item_id)
+        .map_err(|e| e.to_string())?;
+    Ok(guard.list(&session_id))
+}
+
+#[tauri::command]
+fn dequeue_next_prompt(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+) -> (Option<QueuedPrompt>, PromptQueueSnapshot) {
+    let mut guard = state.lock().unwrap();
+    let item = guard.dequeue_next(&session_id);
+    let snap = guard.list(&session_id);
+    (item, snap)
+}
+
+#[tauri::command]
+fn take_queued_prompt(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+    item_id: String,
+) -> Result<(QueuedPrompt, PromptQueueSnapshot), String> {
+    let mut guard = state.lock().unwrap();
+    let item = guard
+        .take_item(&session_id, &item_id)
+        .map_err(|e| e.to_string())?;
+    let snap = guard.list(&session_id);
+    Ok((item, snap))
+}
+
+#[tauri::command]
+fn pop_latest_queued_prompt(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+) -> (Option<QueuedPrompt>, PromptQueueSnapshot) {
+    let mut guard = state.lock().unwrap();
+    let item = guard.pop_latest(&session_id);
+    let snap = guard.list(&session_id);
+    (item, snap)
+}
+
+#[tauri::command]
+fn set_prompt_queue_paused(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+    paused: bool,
+) -> PromptQueueSnapshot {
+    state.lock().unwrap().set_paused(&session_id, paused)
+}
+
+#[tauri::command]
+fn clear_prompt_queue(
+    state: tauri::State<'_, Mutex<PromptQueue>>,
+    session_id: String,
+) -> PromptQueueSnapshot {
+    let mut guard = state.lock().unwrap();
+    guard.clear(&session_id);
+    guard.list(&session_id)
+}
+
 fn main() {
     tauri::Builder::default()
+        .manage(Mutex::new(PromptQueue::new()))
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
             get_model_catalog,
@@ -265,7 +392,16 @@ fn main() {
             compute_context_budget,
             compact_conversation_context,
             review_command,
-            run_sandboxed_command
+            run_sandboxed_command,
+            list_prompt_queue,
+            enqueue_prompt,
+            update_queued_prompt,
+            remove_queued_prompt,
+            dequeue_next_prompt,
+            take_queued_prompt,
+            pop_latest_queued_prompt,
+            set_prompt_queue_paused,
+            clear_prompt_queue
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

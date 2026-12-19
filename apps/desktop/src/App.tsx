@@ -33,7 +33,16 @@ import {
   parseExecutionPlan,
   planCheckpointRewind,
   resolveConversationBranch,
+  clearPromptQueue,
+  enqueuePrompt,
   fetchContextBudget,
+  fetchPromptQueue,
+  popLatestQueuedPrompt,
+  popNextQueuedPrompt,
+  removeQueuedPrompt,
+  setPromptQueuePaused,
+  takeQueuedPrompt,
+  updateQueuedPrompt,
   routeTaskViaDecisionModel,
   runRoutineNow,
   streamChatCompletion,
@@ -67,6 +76,7 @@ import {
   ProjectItem,
   SubAgentBatchReport,
   ModelComparisonCandidate,
+  PromptQueueSnapshot,
   ChatCheckpoint,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   AutoCompactThreshold,
@@ -339,6 +349,14 @@ export function App() {
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null);
+  const [promptQueue, setPromptQueue] = useState<PromptQueueSnapshot>({
+    session_id: "",
+    items: [],
+    count: 0,
+    paused: false,
+  });
+  const wasStreamingRef = useRef(false);
+  const queueDrainLockRef = useRef(false);
   const [subAgentsOpen, setSubAgentsOpen] = useState(false);
   const [compareOpen, setCompareOpen] = useState(false);
   const [compareInitialPrompt, setCompareInitialPrompt] = useState("");
@@ -543,6 +561,19 @@ export function App() {
       cancelled = true;
     };
   }, [settingsOpen, settingsTab, recSlot, recPriority]);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    let cancelled = false;
+    fetchPromptQueue(activeSessionId)
+      .then((snap) => {
+        if (!cancelled) setPromptQueue(snap);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSessionId]);
 
   const stopActiveStream = useCallback(() => {
     if (streamAbortRef.current) {
@@ -1141,9 +1172,9 @@ export function App() {
     setCompareOpen(false);
   };
 
-  const handleSubmit = async (overridePrompt?: string, overridePlanMode?: boolean) => {
+  const handleSubmit = async (overridePrompt?: string, overridePlanMode?: boolean, overrideAttachedFiles?: string[]) => {
     const rawPrompt = (overridePrompt ?? input).trim();
-    if (!rawPrompt || isStreaming || !activeSession) return;
+    if (!rawPrompt || streamAbortRef.current !== null || !activeSession) return;
     const effectivePlanMode = overridePlanMode ?? planMode;
     if (overridePrompt === undefined) setInput("");
     setGatingNotice(null);
@@ -1223,6 +1254,43 @@ export function App() {
         openCommandTerminal(rest || undefined);
         return;
       }
+      if (cmd === "/queue") {
+        const rest = rawPrompt.slice(cmd.length).trim();
+        const lowerRest = rest.toLowerCase();
+        if (!rest) {
+          appendSystemNote(
+            `Prompt queue: ${promptQueue.count} item(s), ${promptQueue.paused ? "paused" : "active"}. Use /queue <prompt>, /queue pause, /queue resume, or /queue clear.`
+          );
+          return;
+        }
+        if (lowerRest === "pause") {
+          const snap = await setPromptQueuePaused(activeSession.id, true);
+          setPromptQueue(snap);
+          appendSystemNote("Prompt queue paused.");
+          return;
+        }
+        if (lowerRest === "resume") {
+          const snap = await setPromptQueuePaused(activeSession.id, false);
+          setPromptQueue(snap);
+          appendSystemNote("Prompt queue resumed.");
+          return;
+        }
+        if (lowerRest === "clear") {
+          const snap = await clearPromptQueue(activeSession.id);
+          setPromptQueue(snap);
+          appendSystemNote("Cleared queued follow-up prompts.");
+          return;
+        }
+        const snap = await enqueuePrompt({
+          sessionId: activeSession.id,
+          content: rest,
+          attachedFiles: [...attachedFiles],
+          planMode: effectivePlanMode,
+        });
+        setPromptQueue(snap);
+        setAttachedFiles([]);
+        return;
+      }
     }
 
     // Polite capability gate if Auto-Delegate is selected without a Decision Model
@@ -1252,12 +1320,15 @@ export function App() {
       }
     }
 
+    const filesForTurn = overrideAttachedFiles ?? attachedFiles;
     const contextPrefix =
-      attachedFiles.length > 0
-        ? `[Context: ${attachedFiles.map((f) => `@${f}`).join(", ")}]\n`
+      filesForTurn.length > 0
+        ? `[Context: ${filesForTurn.map((f) => `@${f}`).join(", ")}]\n`
         : "";
     const prompt = `${contextPrefix}${effectiveRawPrompt}`;
-    setAttachedFiles([]);
+    if (overrideAttachedFiles === undefined) {
+      setAttachedFiles([]);
+    }
 
     const targetSessionId = activeSession.id;
     const priorPath = activeBranchMessages(activeSession.messages, activeSession.activeHeadId);
@@ -1471,12 +1542,128 @@ export function App() {
     } finally {
       if (streamAbortRef.current === abortController) {
         streamAbortRef.current = null;
+        setIsStreaming(false);
+        setStreamingSessionId(null);
       }
-      setIsStreaming(false);
-      setStreamingSessionId(null);
-    setStreamingSessionId(null);
     }
   };
+
+
+  const handleQueuePrompt = async () => {
+    const trimmed = input.trim();
+    if (!trimmed || !activeSession) return;
+    setInput("");
+    const snap = await enqueuePrompt({
+      sessionId: activeSession.id,
+      content: trimmed,
+      attachedFiles: [...attachedFiles],
+      planMode,
+    });
+    setPromptQueue(snap);
+    setAttachedFiles([]);
+  };
+
+  const handleRecallLastQueued = async () => {
+    if (!activeSession) return;
+    const { item, snapshot } = await popLatestQueuedPrompt(activeSession.id);
+    setPromptQueue(snapshot);
+    if (item) {
+      setInput(item.content);
+      if (item.attached_files.length > 0) {
+        setAttachedFiles(item.attached_files);
+      }
+    }
+  };
+
+  const handleEditQueuedPrompt = async (itemId: string, content: string) => {
+    if (!activeSession) return;
+    const snap = await updateQueuedPrompt({
+      sessionId: activeSession.id,
+      itemId,
+      content,
+    });
+    setPromptQueue(snap);
+  };
+
+  const handleMoveQueuedPrompt = async (itemId: string, delta: number) => {
+    if (!activeSession) return;
+    const snap = await updateQueuedPrompt({
+      sessionId: activeSession.id,
+      itemId,
+      delta,
+    });
+    setPromptQueue(snap);
+  };
+
+  const handleRemoveQueuedPrompt = async (itemId: string) => {
+    if (!activeSession) return;
+    const snap = await removeQueuedPrompt(activeSession.id, itemId);
+    setPromptQueue(snap);
+  };
+
+  const handleSendQueuedNow = async (itemId: string) => {
+    if (!activeSession) return;
+    const { item, snapshot } = await takeQueuedPrompt(activeSession.id, itemId);
+    setPromptQueue(snapshot);
+    if (isStreaming) {
+      stopActiveStream();
+    }
+    void handleSubmit(item.content, item.plan_mode, item.attached_files);
+  };
+
+  const handleToggleQueuePaused = async () => {
+    if (!activeSession) return;
+    const nextPaused = !promptQueue.paused;
+    const snap = await setPromptQueuePaused(activeSession.id, nextPaused);
+    setPromptQueue(snap);
+    // If user just resumed while idle with queued items, kick off the next item
+    if (!nextPaused && !isStreaming && snap.count > 0 && !queueDrainLockRef.current) {
+      queueDrainLockRef.current = true;
+      try {
+        const { item, snapshot: after } = await popNextQueuedPrompt(activeSession.id);
+        setPromptQueue(after);
+        if (item) {
+          void handleSubmit(item.content, item.plan_mode, item.attached_files);
+        }
+      } finally {
+        queueDrainLockRef.current = false;
+      }
+    }
+  };
+
+  const handleClearQueue = async () => {
+    if (!activeSession) return;
+    const snap = await clearPromptQueue(activeSession.id);
+    setPromptQueue(snap);
+  };
+
+  // Auto-drain FIFO queued follow-ups when an active stream completes
+  useEffect(() => {
+    const justFinishedStream = wasStreamingRef.current && !isStreaming;
+    wasStreamingRef.current = isStreaming;
+    if (
+      !justFinishedStream ||
+      !activeSession ||
+      promptQueue.session_id !== activeSession.id ||
+      promptQueue.paused ||
+      promptQueue.count === 0 ||
+      queueDrainLockRef.current
+    ) {
+      return;
+    }
+    queueDrainLockRef.current = true;
+    popNextQueuedPrompt(activeSession.id)
+      .then(({ item, snapshot }) => {
+        setPromptQueue(snapshot);
+        if (item) {
+          void handleSubmit(item.content, item.plan_mode, item.attached_files);
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        queueDrainLockRef.current = false;
+      });
+  }, [isStreaming, activeSession, promptQueue]);
 
   const handleTogglePlanStep = useCallback((messageId: string, stepId: string) => {
     setSessions((prev) =>
@@ -1606,6 +1793,8 @@ export function App() {
       { id: "settings-rules", label: "SUPERFORGE.md Rules", section: "Settings", onRun: () => openSettings("rules") },
       { id: "settings-mcp", label: "MCP Plugins", section: "Settings", onRun: () => openSettings("mcp") },
       { id: "branch", label: "Fork current chat branch", section: "Chat", onRun: () => { handleBranchSession(); } },
+      { id: "queue-pause", label: promptQueue.paused ? "Resume Prompt Queue" : "Pause Prompt Queue", section: "Chat", onRun: () => { void handleToggleQueuePaused(); } },
+      { id: "queue-clear", label: "Clear Prompt Queue", section: "Chat", onRun: () => { void handleClearQueue(); } },
       { id: "checkpoint", label: "Save rewind checkpoint", section: "Chat", onRun: () => { handleCreateCheckpoint(); } },
       { id: "rewind", label: "Open Rewind Timeline", section: "Chat", onRun: () => setRewindOpen(true) },
       { id: "subagents", label: "Dispatch Parallel Sub-Agents", section: "Chat", onRun: () => setSubAgentsOpen(true) },
@@ -1906,6 +2095,15 @@ export function App() {
                 liveSessionActive={liveSessionActive}
                 onTriggerLiveMode={handleTriggerLiveMode}
                 skills={skills}
+                promptQueue={promptQueue}
+                onQueuePrompt={() => void handleQueuePrompt()}
+                onRecallLastQueued={() => void handleRecallLastQueued()}
+                onEditQueuedPrompt={(id, text) => void handleEditQueuedPrompt(id, text)}
+                onMoveQueuedPrompt={(id, delta) => void handleMoveQueuedPrompt(id, delta)}
+                onRemoveQueuedPrompt={(id) => void handleRemoveQueuedPrompt(id)}
+                onSendQueuedNow={(id) => void handleSendQueuedNow(id)}
+                onToggleQueuePaused={() => void handleToggleQueuePaused()}
+                onClearQueue={() => void handleClearQueue()}
               />
 
               <div className="home-temporary-row">
@@ -2396,6 +2594,16 @@ export function App() {
                   onTriggerDictation={handleTriggerDictation}
                   liveSessionActive={liveSessionActive}
                   onTriggerLiveMode={handleTriggerLiveMode}
+                  skills={skills}
+                  promptQueue={promptQueue}
+                  onQueuePrompt={() => void handleQueuePrompt()}
+                  onRecallLastQueued={() => void handleRecallLastQueued()}
+                  onEditQueuedPrompt={(id, text) => void handleEditQueuedPrompt(id, text)}
+                  onMoveQueuedPrompt={(id, delta) => void handleMoveQueuedPrompt(id, delta)}
+                  onRemoveQueuedPrompt={(id) => void handleRemoveQueuedPrompt(id)}
+                  onSendQueuedNow={(id) => void handleSendQueuedNow(id)}
+                  onToggleQueuePaused={() => void handleToggleQueuePaused()}
+                  onClearQueue={() => void handleClearQueue()}
                 />
               </div>
             </>
