@@ -11,7 +11,7 @@ use axum::{
         sse::{Event, Sse},
         IntoResponse, Response,
     },
-    routing::{delete, get, post},
+    routing::{delete, get, patch, post},
     Json, Router,
 };
 use bytes::Bytes;
@@ -27,7 +27,7 @@ use sf_core::{
     WorkspaceRules, BranchAction, BranchView, MessageNode, session_from_nodes,
     run_simulated_comparison, ComparisonSimOptions, ModelComparisonReport, compact_context,
     compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
-    ContextBudgetRequest,
+    ContextBudgetRequest, PromptQueue, PromptQueueSnapshot, QueueError, QueuedPrompt,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
@@ -47,6 +47,7 @@ pub struct MockServerState {
     pub files: Arc<HashMap<String, Bytes>>,
     pub routines: Arc<Mutex<RoutineRegistry>>,
     pub skills: Arc<Mutex<SkillRegistry>>,
+    pub prompt_queue: Arc<Mutex<PromptQueue>>,
 }
 
 impl Default for MockServerState {
@@ -65,6 +66,7 @@ impl Default for MockServerState {
             files: Arc::new(files),
             routines: Arc::new(Mutex::new(RoutineRegistry::default_seeded(now_ms))),
             skills: Arc::new(Mutex::new(SkillRegistry::default_seeded())),
+            prompt_queue: Arc::new(Mutex::new(PromptQueue::new())),
         }
     }
 }
@@ -106,6 +108,20 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/context/compact", post(api_context_compact))
         .route("/api/commands/review", post(api_command_review))
         .route("/api/commands/run", post(api_command_run))
+        .route(
+            "/api/sessions/{session_id}/queue",
+            get(api_queue_list)
+                .post(api_queue_enqueue)
+                .delete(api_queue_clear),
+        )
+        .route(
+            "/api/sessions/{session_id}/queue/{item_id}",
+            patch(api_queue_patch).delete(api_queue_delete),
+        )
+        .route("/api/sessions/{session_id}/queue/pop-next", post(api_queue_pop_next))
+        .route("/api/sessions/{session_id}/queue/pop-latest", post(api_queue_pop_latest))
+        .route("/api/sessions/{session_id}/queue/take/{item_id}", post(api_queue_take))
+        .route("/api/sessions/{session_id}/queue/pause", post(api_queue_pause))
         .layer(cors)
         .with_state(state)
 }
@@ -1196,6 +1212,141 @@ async fn api_command_run(
     )))
 }
 
+
+#[derive(Debug, Deserialize)]
+struct EnqueuePromptReq {
+    content: String,
+    #[serde(default)]
+    attached_files: Vec<String>,
+    #[serde(default)]
+    plan_mode: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct PatchQueuedPromptReq {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    delta: Option<isize>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PauseQueueReq {
+    paused: bool,
+}
+
+fn queue_err(err: QueueError) -> ApiError {
+    let status = match err {
+        QueueError::ItemNotFound(_) => StatusCode::NOT_FOUND,
+        QueueError::EmptyPrompt | QueueError::EmptySessionId | QueueError::QueueFull { .. } => {
+            StatusCode::BAD_REQUEST
+        }
+    };
+    (status, Json(serde_json::json!({ "error": err.to_string() })))
+}
+
+async fn api_queue_list(
+    State(state): State<MockServerState>,
+    Path(session_id): Path<String>,
+) -> Json<PromptQueueSnapshot> {
+    let guard = state.prompt_queue.lock().unwrap();
+    Json(guard.list(&session_id))
+}
+
+async fn api_queue_enqueue(
+    State(state): State<MockServerState>,
+    Path(session_id): Path<String>,
+    Json(req): Json<EnqueuePromptReq>,
+) -> Result<Json<PromptQueueSnapshot>, ApiError> {
+    let mut guard = state.prompt_queue.lock().unwrap();
+    guard
+        .enqueue(
+            &session_id,
+            &req.content,
+            req.attached_files,
+            req.plan_mode,
+            now_epoch_ms(),
+        )
+        .map_err(queue_err)?;
+    Ok(Json(guard.list(&session_id)))
+}
+
+async fn api_queue_patch(
+    State(state): State<MockServerState>,
+    Path((session_id, item_id)): Path<(String, String)>,
+    Json(req): Json<PatchQueuedPromptReq>,
+) -> Result<Json<PromptQueueSnapshot>, ApiError> {
+    let mut guard = state.prompt_queue.lock().unwrap();
+    if let Some(content) = req.content {
+        guard
+            .update(&session_id, &item_id, &content)
+            .map_err(queue_err)?;
+    }
+    if let Some(delta) = req.delta {
+        guard
+            .move_item(&session_id, &item_id, delta)
+            .map_err(queue_err)?;
+    }
+    Ok(Json(guard.list(&session_id)))
+}
+
+async fn api_queue_delete(
+    State(state): State<MockServerState>,
+    Path((session_id, item_id)): Path<(String, String)>,
+) -> Result<Json<PromptQueueSnapshot>, ApiError> {
+    let mut guard = state.prompt_queue.lock().unwrap();
+    guard.remove(&session_id, &item_id).map_err(queue_err)?;
+    Ok(Json(guard.list(&session_id)))
+}
+
+async fn api_queue_pop_next(
+    State(state): State<MockServerState>,
+    Path(session_id): Path<String>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.prompt_queue.lock().unwrap();
+    let item: Option<QueuedPrompt> = guard.dequeue_next(&session_id);
+    let snapshot = guard.list(&session_id);
+    Json(serde_json::json!({ "item": item, "snapshot": snapshot }))
+}
+
+async fn api_queue_pop_latest(
+    State(state): State<MockServerState>,
+    Path(session_id): Path<String>,
+) -> Json<serde_json::Value> {
+    let mut guard = state.prompt_queue.lock().unwrap();
+    let item: Option<QueuedPrompt> = guard.pop_latest(&session_id);
+    let snapshot = guard.list(&session_id);
+    Json(serde_json::json!({ "item": item, "snapshot": snapshot }))
+}
+
+async fn api_queue_take(
+    State(state): State<MockServerState>,
+    Path((session_id, item_id)): Path<(String, String)>,
+) -> Result<Json<serde_json::Value>, ApiError> {
+    let mut guard = state.prompt_queue.lock().unwrap();
+    let item = guard.take_item(&session_id, &item_id).map_err(queue_err)?;
+    let snapshot = guard.list(&session_id);
+    Ok(Json(serde_json::json!({ "item": item, "snapshot": snapshot })))
+}
+
+async fn api_queue_pause(
+    State(state): State<MockServerState>,
+    Path(session_id): Path<String>,
+    Json(req): Json<PauseQueueReq>,
+) -> Json<PromptQueueSnapshot> {
+    let mut guard = state.prompt_queue.lock().unwrap();
+    Json(guard.set_paused(&session_id, req.paused))
+}
+
+async fn api_queue_clear(
+    State(state): State<MockServerState>,
+    Path(session_id): Path<String>,
+) -> Json<PromptQueueSnapshot> {
+    let mut guard = state.prompt_queue.lock().unwrap();
+    guard.clear(&session_id);
+    Json(guard.list(&session_id))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2155,5 +2306,112 @@ mod tests {
         let run_blocked: serde_json::Value = run_blocked.json().await.unwrap();
         assert_eq!(run_blocked["status"], "blocked_by_policy");
         assert_eq!(run_blocked["risk_level"], "blocked");
+    }
+
+    #[tokio::test]
+    async fn prompt_queue_endpoints_support_fifo_reorder_edit_pause_and_take() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+        let sid = "sess-queue-test";
+
+        // Reject empty prompt
+        let empty = client
+            .post(format!("{base_url}/api/sessions/{sid}/queue"))
+            .json(&serde_json::json!({ "content": "   " }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), 400);
+
+        // Enqueue two prompts
+        let snap1: PromptQueueSnapshot = client
+            .post(format!("{base_url}/api/sessions/{sid}/queue"))
+            .json(&serde_json::json!({ "content": "First task" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(snap1.count, 1);
+
+        let snap2: PromptQueueSnapshot = client
+            .post(format!("{base_url}/api/sessions/{sid}/queue"))
+            .json(&serde_json::json!({ "content": "Second task", "plan_mode": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(snap2.count, 2);
+        let second_id = snap2.items[1].id.clone();
+
+        // Edit and move second task to front
+        let moved: PromptQueueSnapshot = client
+            .patch(format!("{base_url}/api/sessions/{sid}/queue/{second_id}"))
+            .json(&serde_json::json!({ "content": "Second task refined", "delta": -1 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(moved.items[0].content, "Second task refined");
+
+        // Pause prevents pop-next
+        let paused: PromptQueueSnapshot = client
+            .post(format!("{base_url}/api/sessions/{sid}/queue/pause"))
+            .json(&serde_json::json!({ "paused": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(paused.paused);
+
+        let pop_while_paused: serde_json::Value = client
+            .post(format!("{base_url}/api/sessions/{sid}/queue/pop-next"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(pop_while_paused["item"].is_null());
+
+        // Resume and pop-next yields "Second task refined"
+        let _resumed: PromptQueueSnapshot = client
+            .post(format!("{base_url}/api/sessions/{sid}/queue/pause"))
+            .json(&serde_json::json!({ "paused": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        let popped: serde_json::Value = client
+            .post(format!("{base_url}/api/sessions/{sid}/queue/pop-next"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(popped["item"]["content"], "Second task refined");
+        assert_eq!(popped["snapshot"]["count"], 1);
+
+        // Clear remaining
+        let cleared: PromptQueueSnapshot = client
+            .delete(format!("{base_url}/api/sessions/{sid}/queue"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cleared.count, 0);
     }
 }

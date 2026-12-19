@@ -30,6 +30,8 @@ import {
   CommandAuditEntry,
   CommandExecutionPolicy,
   CommandSafetyAssessment,
+  PromptQueueSnapshot,
+  QueuedPromptItem,
   CompactionResult,
   ContextBudget,
   ContextTurn,
@@ -686,4 +688,174 @@ export async function runSandboxedCommand(input: {
     });
   }
   return postJson<CommandAuditEntry>("/api/commands/run", input);
+}
+
+/** Lists queued follow-up prompts for a session. */
+export async function fetchPromptQueue(sessionId: string): Promise<PromptQueueSnapshot> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<PromptQueueSnapshot>("list_prompt_queue", { sessionId });
+  }
+  try {
+    const res = await fetch(`${MOCK_BASE}/api/sessions/${encodeURIComponent(sessionId)}/queue`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return (await res.json()) as PromptQueueSnapshot;
+  } catch {
+    return { session_id: sessionId, items: [], count: 0, paused: false };
+  }
+}
+
+/** Enqueues a follow-up prompt into the session's FIFO queue. */
+export async function enqueuePrompt(input: {
+  sessionId: string;
+  content: string;
+  attachedFiles?: string[];
+  planMode?: boolean;
+}): Promise<PromptQueueSnapshot> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<PromptQueueSnapshot>("enqueue_prompt", {
+      sessionId: input.sessionId,
+      content: input.content,
+      attachedFiles: input.attachedFiles ?? [],
+      planMode: input.planMode ?? false,
+    });
+  }
+  return postJson<PromptQueueSnapshot>(
+    `/api/sessions/${encodeURIComponent(input.sessionId)}/queue`,
+    {
+      content: input.content,
+      attached_files: input.attachedFiles ?? [],
+      plan_mode: input.planMode ?? false,
+    }
+  );
+}
+
+/** Updates a queued prompt's text and/or moves it by delta (-1 up, +1 down). */
+export async function updateQueuedPrompt(input: {
+  sessionId: string;
+  itemId: string;
+  content?: string;
+  delta?: number;
+}): Promise<PromptQueueSnapshot> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<PromptQueueSnapshot>("update_queued_prompt", {
+      sessionId: input.sessionId,
+      itemId: input.itemId,
+      content: input.content,
+      delta: input.delta,
+    });
+  }
+  const res = await fetch(
+    `${MOCK_BASE}/api/sessions/${encodeURIComponent(input.sessionId)}/queue/${encodeURIComponent(input.itemId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ content: input.content, delta: input.delta }),
+    }
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as PromptQueueSnapshot;
+}
+
+/** Removes a single queued prompt from the session queue. */
+export async function removeQueuedPrompt(
+  sessionId: string,
+  itemId: string
+): Promise<PromptQueueSnapshot> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<PromptQueueSnapshot>("remove_queued_prompt", { sessionId, itemId });
+  }
+  const res = await fetch(
+    `${MOCK_BASE}/api/sessions/${encodeURIComponent(sessionId)}/queue/${encodeURIComponent(itemId)}`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as PromptQueueSnapshot;
+}
+
+/** Dequeues the next FIFO prompt (returns null item if paused or empty). */
+export async function popNextQueuedPrompt(
+  sessionId: string
+): Promise<{ item: QueuedPromptItem | null; snapshot: PromptQueueSnapshot }> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    const [item, snapshot] = await invoke<[QueuedPromptItem | null, PromptQueueSnapshot]>(
+      "dequeue_next_prompt",
+      { sessionId }
+    );
+    return { item, snapshot };
+  }
+  return postJson<{ item: QueuedPromptItem | null; snapshot: PromptQueueSnapshot }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/queue/pop-next`,
+    {}
+  );
+}
+
+/** Recalls (pops) the most recently queued prompt back into the composer. */
+export async function popLatestQueuedPrompt(
+  sessionId: string
+): Promise<{ item: QueuedPromptItem | null; snapshot: PromptQueueSnapshot }> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    const [item, snapshot] = await invoke<[QueuedPromptItem | null, PromptQueueSnapshot]>(
+      "pop_latest_queued_prompt",
+      { sessionId }
+    );
+    return { item, snapshot };
+  }
+  return postJson<{ item: QueuedPromptItem | null; snapshot: PromptQueueSnapshot }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/queue/pop-latest`,
+    {}
+  );
+}
+
+/** Removes and returns a specific queued prompt immediately (for Send Now). */
+export async function takeQueuedPrompt(
+  sessionId: string,
+  itemId: string
+): Promise<{ item: QueuedPromptItem; snapshot: PromptQueueSnapshot }> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    const [item, snapshot] = await invoke<[QueuedPromptItem, PromptQueueSnapshot]>(
+      "take_queued_prompt",
+      { sessionId, itemId }
+    );
+    return { item, snapshot };
+  }
+  return postJson<{ item: QueuedPromptItem; snapshot: PromptQueueSnapshot }>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/queue/take/${encodeURIComponent(itemId)}`,
+    {}
+  );
+}
+
+/** Pauses or resumes automatic draining of a session's prompt queue. */
+export async function setPromptQueuePaused(
+  sessionId: string,
+  paused: boolean
+): Promise<PromptQueueSnapshot> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<PromptQueueSnapshot>("set_prompt_queue_paused", { sessionId, paused });
+  }
+  return postJson<PromptQueueSnapshot>(
+    `/api/sessions/${encodeURIComponent(sessionId)}/queue/pause`,
+    { paused }
+  );
+}
+
+/** Clears all queued prompts for a session. */
+export async function clearPromptQueue(sessionId: string): Promise<PromptQueueSnapshot> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<PromptQueueSnapshot>("clear_prompt_queue", { sessionId });
+  }
+  const res = await fetch(
+    `${MOCK_BASE}/api/sessions/${encodeURIComponent(sessionId)}/queue`,
+    { method: "DELETE" }
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as PromptQueueSnapshot;
 }

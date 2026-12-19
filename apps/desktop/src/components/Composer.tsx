@@ -3,6 +3,7 @@ import {
   DictationState,
   ModelRef,
   ProjectItem,
+  PromptQueueSnapshot,
   ReasoningEffortSetting,
   SkillDefinition,
 } from "../types/domain";
@@ -26,6 +27,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/skills", description: "Open Custom Skills & Slash Commands library" },
   { command: "/compare", description: "Compare 2–4 models side-by-side on the same prompt" },
   { command: "/run", description: "Open Sandboxed Command Runner & Safety Gate (/run <cmd>)" },
+  { command: "/queue", description: "Queue a follow-up prompt, or pause/resume/clear (/queue <text>)" },
   { command: "/settings", description: "Open Settings" },
 ];
 
@@ -64,6 +66,15 @@ interface ComposerProps {
   liveSessionActive: boolean;
   onTriggerLiveMode: () => void;
   skills?: SkillDefinition[];
+  promptQueue?: PromptQueueSnapshot;
+  onQueuePrompt?: () => void;
+  onRecallLastQueued?: () => void;
+  onEditQueuedPrompt?: (itemId: string, content: string) => void;
+  onMoveQueuedPrompt?: (itemId: string, delta: number) => void;
+  onRemoveQueuedPrompt?: (itemId: string) => void;
+  onSendQueuedNow?: (itemId: string) => void;
+  onToggleQueuePaused?: () => void;
+  onClearQueue?: () => void;
 }
 
 export function Composer({
@@ -94,7 +105,20 @@ export function Composer({
   liveSessionActive,
   onTriggerLiveMode,
   skills = [],
+  promptQueue,
+  onQueuePrompt,
+  onRecallLastQueued,
+  onEditQueuedPrompt,
+  onMoveQueuedPrompt,
+  onRemoveQueuedPrompt,
+  onSendQueuedNow,
+  onToggleQueuePaused,
+  onClearQueue,
 }: ComposerProps) {
+  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
+  const [editingQueueText, setEditingQueueText] = useState("");
+  const queuedItems = promptQueue?.items ?? [];
+  const queuePaused = promptQueue?.paused ?? false;
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
   const [slashDismissed, setSlashDismissed] = useState(false);
   const [slashActiveIdx, setSlashActiveIdx] = useState(0);
@@ -151,8 +175,17 @@ export function Composer({
         }
       }
     }
+    if (e.key === "ArrowUp" && !value && queuedItems.length > 0 && onRecallLastQueued) {
+      e.preventDefault();
+      onRecallLastQueued();
+      return;
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
+      if (isStreaming && value.trim() && onQueuePrompt) {
+        onQueuePrompt();
+        return;
+      }
       if (!disabled && value.trim()) {
         onSubmit();
       }
@@ -181,6 +214,155 @@ export function Composer({
         </div>
       )}
 
+      {queuedItems.length > 0 && (
+        <div className="prompt-queue-tray" data-testid="prompt-queue-tray" aria-label="Queued follow-up prompts">
+          <div className="prompt-queue-header">
+            <div className="prompt-queue-title">
+              <span>Queued follow-ups ({queuedItems.length})</span>
+              {queuePaused && <span className="prompt-queue-paused-pill" data-testid="queue-paused-pill">Paused</span>}
+            </div>
+            <div className="prompt-queue-actions">
+              {onToggleQueuePaused && (
+                <button
+                  type="button"
+                  className="queue-hdr-btn"
+                  data-testid="queue-pause-btn"
+                  onClick={onToggleQueuePaused}
+                >
+                  {queuePaused ? "Resume" : "Pause"}
+                </button>
+              )}
+              {onClearQueue && (
+                <button
+                  type="button"
+                  className="queue-hdr-btn"
+                  data-testid="queue-clear-btn"
+                  onClick={onClearQueue}
+                >
+                  Clear
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="prompt-queue-list">
+            {queuedItems.map((item, idx) => {
+              const isEditing = editingQueueId === item.id;
+              return (
+                <div key={item.id} className="prompt-queue-item" data-testid="queued-prompt-item">
+                  <span className="prompt-queue-index">#{idx + 1}</span>
+                  {isEditing ? (
+                    <div className="prompt-queue-edit-row">
+                      <input
+                        type="text"
+                        className="prompt-queue-edit-input"
+                        data-testid="queue-edit-input"
+                        value={editingQueueText}
+                        onChange={(e) => setEditingQueueText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" && editingQueueText.trim()) {
+                            onEditQueuedPrompt?.(item.id, editingQueueText.trim());
+                            setEditingQueueId(null);
+                          } else if (e.key === "Escape") {
+                            setEditingQueueId(null);
+                          }
+                        }}
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        className="queue-item-btn"
+                        data-testid="queue-edit-save-btn"
+                        onClick={() => {
+                          if (editingQueueText.trim()) {
+                            onEditQueuedPrompt?.(item.id, editingQueueText.trim());
+                            setEditingQueueId(null);
+                          }
+                        }}
+                      >
+                        Save
+                      </button>
+                      <button
+                        type="button"
+                        className="queue-item-btn"
+                        onClick={() => setEditingQueueId(null)}
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  ) : (
+                    <>
+                      <span className="prompt-queue-text" title={item.content}>
+                        {item.content}
+                      </span>
+                      <div className="prompt-queue-item-actions">
+                        {onMoveQueuedPrompt && idx > 0 && (
+                          <button
+                            type="button"
+                            className="queue-item-btn"
+                            title="Move up"
+                            aria-label="Move queued prompt up"
+                            data-testid="queue-move-up-btn"
+                            onClick={() => onMoveQueuedPrompt(item.id, -1)}
+                          >
+                            ↑
+                          </button>
+                        )}
+                        {onMoveQueuedPrompt && idx < queuedItems.length - 1 && (
+                          <button
+                            type="button"
+                            className="queue-item-btn"
+                            title="Move down"
+                            aria-label="Move queued prompt down"
+                            data-testid="queue-move-down-btn"
+                            onClick={() => onMoveQueuedPrompt(item.id, 1)}
+                          >
+                            ↓
+                          </button>
+                        )}
+                        {onEditQueuedPrompt && (
+                          <button
+                            type="button"
+                            className="queue-item-btn"
+                            data-testid="queue-edit-btn"
+                            onClick={() => {
+                              setEditingQueueId(item.id);
+                              setEditingQueueText(item.content);
+                            }}
+                          >
+                            Edit
+                          </button>
+                        )}
+                        {onSendQueuedNow && (
+                          <button
+                            type="button"
+                            className="queue-item-btn primary"
+                            data-testid="queue-send-now-btn"
+                            onClick={() => onSendQueuedNow(item.id)}
+                          >
+                            Send now
+                          </button>
+                        )}
+                        {onRemoveQueuedPrompt && (
+                          <button
+                            type="button"
+                            className="queue-item-btn"
+                            aria-label="Remove queued prompt"
+                            data-testid="queue-remove-btn"
+                            onClick={() => onRemoveQueuedPrompt(item.id)}
+                          >
+                            ×
+                          </button>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="composer-card">
         {attachedFiles.length > 0 && (
           <div className="attached-chips" data-testid="attached-chips">
@@ -205,7 +387,7 @@ export function Composer({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder={planMode ? "Describe what to plan (read-only — no edits or shell execution)…" : "How can I help you today?"}
+          placeholder={isStreaming ? "Type a follow-up and press Enter to queue…" : planMode ? "Describe what to plan (read-only — no edits or shell execution)…" : "How can I help you today?"}
           aria-label="Prompt input"
           data-testid="prompt-input"
         />
@@ -278,16 +460,29 @@ export function Composer({
             </button>
 
             {isStreaming && onStopStreaming ? (
-              <button
-                type="button"
-                className="send-btn stop-btn"
-                onClick={onStopStreaming}
-                aria-label="Stop response"
-                title="Stop streaming"
-                data-testid="stop-stream-btn"
-              >
-                ■
-              </button>
+              <>
+                {value.trim() && onQueuePrompt && (
+                  <button
+                    type="button"
+                    className="queue-inline-btn"
+                    onClick={onQueuePrompt}
+                    title="Queue follow-up prompt (Enter)"
+                    data-testid="queue-prompt-btn"
+                  >
+                    + Queue
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="send-btn stop-btn"
+                  onClick={onStopStreaming}
+                  aria-label="Stop response"
+                  title="Stop streaming"
+                  data-testid="stop-stream-btn"
+                >
+                  ■
+                </button>
+              </>
             ) : (
               <button
                 type="button"
