@@ -494,7 +494,7 @@ export interface PromptQueueSnapshot {
   paused: boolean;
 }
 
-export type UsageSource = "chat" | "compare" | "sub_agent" | "routine" | "deep_research";
+export type UsageSource = "chat" | "compare" | "sub_agent" | "routine" | "deep_research" | "audio_overview";
 export type BudgetStatus = "healthy" | "warning" | "exceeded";
 
 export interface UsageEvent {
@@ -530,6 +530,10 @@ export interface SourceUsageBreakdown {
   local_requests?: number;
   cloud_requests?: number;
   savings_usd?: number;
+  budget_share_percent?: number;
+  cap_usd?: number | null;
+  cap_used_percent?: number | null;
+  cap_status?: BudgetStatus;
 }
 
 export interface UsageSummary {
@@ -546,6 +550,7 @@ export interface UsageSummary {
   warn_at_percent: number;
   budget_used_percent: number;
   budget_status: BudgetStatus;
+  workflow_caps_usd?: Partial<Record<UsageSource, number>>;
   by_model: ModelUsageBreakdown[];
   by_source: SourceUsageBreakdown[];
   recent_events: UsageEvent[];
@@ -1197,4 +1202,78 @@ export interface ModelExportResult {
   byte_size: number;
   triangle_count: number;
   content: string;
+}
+
+
+// ---------------------------------------------------------------------------
+// Local-First Audio Overview Studio (/audio)
+// ---------------------------------------------------------------------------
+
+export type AudioOverviewFormat = "brief" | "deep_dive" | "panel";
+export type AudioOverviewStyle = "conversational" | "documentary" | "debate" | "study_guide";
+export type AudioExportFormat = "markdown" | "web_vtt";
+
+export interface AudioSourceInput {
+  id: string;
+  title: string;
+  content: string;
+}
+
+export interface AudioSpeaker {
+  id: string;
+  name: string;
+  role: string;
+  voice_hint: string;
+}
+
+export interface AudioTurn {
+  id: string;
+  speaker_id: string;
+  speaker_name: string;
+  role: string;
+  text: string;
+  start_sec: number;
+  duration_secs: number;
+  citations: string[];
+}
+
+export interface AudioQaExchange {
+  id: string;
+  question: string;
+  grounded: boolean;
+  answer_turns: AudioTurn[];
+}
+
+export interface AudioOverviewRequest {
+  title?: string;
+  format: AudioOverviewFormat;
+  style: AudioOverviewStyle;
+  sources: AudioSourceInput[];
+  focus_prompt?: string;
+}
+
+export interface AudioOverview {
+  id: string;
+  title: string;
+  format: AudioOverviewFormat;
+  style: AudioOverviewStyle;
+  speakers: AudioSpeaker[];
+  turns: AudioTurn[];
+  total_duration_secs: number;
+  source_titles: string[];
+  qa_exchanges: AudioQaExchange[];
+}
+
+export interface AudioQaRequest {
+  overview: AudioOverview;
+  sources: AudioSourceInput[];
+  question: string;
+}
+
+export interface AudioExportResult {
+  filename: string;
+  mime_type: string;
+  format: AudioExportFormat;
+  content: string;
+  byte_size: number;
 }

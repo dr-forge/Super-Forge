@@ -1,3 +1,4 @@
+pub mod audio_overview;
 pub mod compare;
 pub mod context;
 pub mod diff;
@@ -135,4 +136,11 @@ pub use modeling_3d::{
     ModelExportResult, ModelPart, ModelPartParams, ModelPresetSummary, ModelScene,
     Modeling3dError, PrimitiveKind, TriangleMesh, Vec3, MAX_GEAR_TEETH, MAX_SCENE_PARTS,
     MAX_SEGMENTS, MIN_GEAR_TEETH, MIN_SEGMENTS,
+};
+
+pub use audio_overview::{
+    ask_audio_hosts, export_audio_overview, generate_audio_overview, AudioExportFormat,
+    AudioExportResult, AudioOverview, AudioOverviewError, AudioOverviewFormat,
+    AudioOverviewRequest, AudioOverviewStyle, AudioQaExchange, AudioQaRequest, AudioSourceInput,
+    AudioSpeaker, AudioTurn, MAX_AUDIO_SOURCES, MAX_QUESTION_CHARS, MAX_SOURCE_CONTENT_CHARS,
 };

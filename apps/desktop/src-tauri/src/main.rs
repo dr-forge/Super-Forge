@@ -474,6 +474,19 @@ fn update_usage_budget(
 }
 
 #[tauri::command]
+fn update_usage_workflow_cap(
+    state: tauri::State<'_, Mutex<UsageLedger>>,
+    source: UsageSource,
+    cap_usd: Option<f64>,
+) -> Result<UsageSummary, String> {
+    let mut guard = state.lock().unwrap();
+    guard
+        .set_workflow_cap(source, cap_usd)
+        .map_err(|e| e.to_string())?;
+    Ok(guard.summarize(None))
+}
+
+#[tauri::command]
 fn clear_usage_ledger(
     state: tauri::State<'_, Mutex<UsageLedger>>,
     session_id: Option<String>,
@@ -834,6 +847,7 @@ fn main() {
             get_usage_summary,
             record_usage_event,
             update_usage_budget,
+            update_usage_workflow_cap,
             clear_usage_ledger,
             export_usage_csv,
             search_chat_transcripts,
@@ -872,7 +886,10 @@ fn main() {
             modeling3d_list_presets,
             modeling3d_load_preset,
             modeling3d_build_scene,
-            modeling3d_export_scene
+            modeling3d_export_scene,
+            audio_overview_generate,
+            audio_overview_ask,
+            audio_overview_export
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");
@@ -1012,4 +1029,51 @@ fn modeling3d_export_scene(
     format: sf_core::ModelExportFormat,
 ) -> Result<sf_core::ModelExportResult, String> {
     sf_core::export_scene_model(&scene, format).map_err(|e| e.to_string())
+}
+
+
+// Local-First Audio Overview Studio (/audio)
+#[tauri::command]
+fn audio_overview_generate(
+    state: tauri::State<'_, Mutex<UsageLedger>>,
+    request: sf_core::AudioOverviewRequest,
+) -> Result<sf_core::AudioOverview, String> {
+    let overview = sf_core::generate_audio_overview(&request).map_err(|e| e.to_string())?;
+    let prompt_tokens: usize = request
+        .sources
+        .iter()
+        .map(|s| s.content.chars().count().div_ceil(4))
+        .sum();
+    let completion_tokens: usize = overview
+        .turns
+        .iter()
+        .map(|t| t.text.chars().count().div_ceil(4))
+        .sum();
+    if let Ok(mut ledger) = state.lock() {
+        let _ = ledger.record(RecordUsageInput {
+            session_id: "audio-studio".into(),
+            model_id: "super-forge-local-audio".into(),
+            source: UsageSource::AudioOverview,
+            prompt_tokens,
+            completion_tokens,
+            latency_ms: 42,
+            timestamp_ms: 0,
+        });
+    }
+    Ok(overview)
+}
+
+#[tauri::command]
+fn audio_overview_ask(
+    request: sf_core::AudioQaRequest,
+) -> Result<sf_core::AudioOverview, String> {
+    sf_core::ask_audio_hosts(&request).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn audio_overview_export(
+    overview: sf_core::AudioOverview,
+    format: sf_core::AudioExportFormat,
+) -> sf_core::AudioExportResult {
+    sf_core::export_audio_overview(&overview, format)
 }

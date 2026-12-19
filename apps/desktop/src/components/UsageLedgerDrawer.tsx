@@ -4,6 +4,7 @@ import {
   exportUsageCsv,
   fetchUsageSummary,
   updateUsageBudget,
+  updateUsageWorkflowCap,
 } from "../lib/api";
 import { UsageSource, UsageSummary } from "../types/domain";
 
@@ -24,6 +25,7 @@ const WORKFLOW_LABELS: Record<UsageSource, string> = {
   sub_agent: "Sub-Agents",
   routine: "Scheduled Routines",
   deep_research: "Deep Research",
+  audio_overview: "Audio Overview Studio",
 };
 
 const workflowLabel = (source: UsageSource) => WORKFLOW_LABELS[source] ?? source;
@@ -42,6 +44,8 @@ export const UsageLedgerDrawer: React.FC<UsageLedgerDrawerProps> = ({
   const [notice, setNotice] = useState<string | null>(null);
   const [budgetInput, setBudgetInput] = useState("5.00");
   const [warnInput, setWarnInput] = useState("80");
+  const [capWorkflow, setCapWorkflow] = useState<UsageSource>("sub_agent");
+  const [capAmountInput, setCapAmountInput] = useState("1.00");
 
   const loadSummary = async (targetScope: "session" | "workspace" = scope) => {
     setLoading(true);
@@ -92,6 +96,45 @@ export const UsageLedgerDrawer: React.FC<UsageLedgerDrawerProps> = ({
       setNotice(`Saved daily budget: ${fmtUsd(daily)} (warn at ${warn}%).`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to update budget");
+    }
+  };
+
+  const handleSaveWorkflowCap = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = capAmountInput.trim();
+    const capVal = trimmed === "" ? null : Number(trimmed);
+    if (capVal !== null && (!Number.isFinite(capVal) || capVal < 0)) {
+      setError("Workflow cap must be a non-negative dollar amount (or leave blank to clear).");
+      return;
+    }
+    setError(null);
+    try {
+      const updatedWorkspace = await updateUsageWorkflowCap(capWorkflow, capVal);
+      onSummaryChange?.(updatedWorkspace);
+      const refreshed =
+        scope === "session" ? await fetchUsageSummary(activeSessionId) : updatedWorkspace;
+      setSummary(refreshed);
+      setNotice(
+        capVal === null
+          ? `Cleared daily cap for ${workflowLabel(capWorkflow)}.`
+          : `Set ${workflowLabel(capWorkflow)} daily cap to ${fmtUsd(capVal)}.`
+      );
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update workflow cap");
+    }
+  };
+
+  const handleClearWorkflowCap = async (source: UsageSource) => {
+    setError(null);
+    try {
+      const updatedWorkspace = await updateUsageWorkflowCap(source, null);
+      onSummaryChange?.(updatedWorkspace);
+      const refreshed =
+        scope === "session" ? await fetchUsageSummary(activeSessionId) : updatedWorkspace;
+      setSummary(refreshed);
+      setNotice(`Cleared daily cap for ${workflowLabel(source)}.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to clear workflow cap");
     }
   };
 
@@ -343,8 +386,53 @@ export const UsageLedgerDrawer: React.FC<UsageLedgerDrawerProps> = ({
               <div className="usage-section">
                 <h3>By Workflow</h3>
                 <p className="usage-section-hint">
-                  How each workflow draws on the shared usage allowance: calls, tokens, local $0 runs vs cloud spend.
+                  How each workflow draws on the shared usage allowance—with optional per-workflow daily caps so one heavy workflow cannot exhaust your entire budget.
                 </p>
+                <form className="usage-budget-form usage-workflow-cap-form" onSubmit={handleSaveWorkflowCap}>
+                  <label className="usage-field">
+                    <span>Workflow Cap Target</span>
+                    <select
+                      value={capWorkflow}
+                      onChange={(e) => setCapWorkflow(e.target.value as UsageSource)}
+                      data-testid="usage-cap-workflow-select"
+                    >
+                      {(Object.keys(WORKFLOW_LABELS) as UsageSource[]).map((src) => (
+                        <option key={src} value={src}>
+                          {WORKFLOW_LABELS[src]}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="usage-field">
+                    <span>Per-Workflow Cap (USD)</span>
+                    <input
+                      type="number"
+                      step="0.01"
+                      min="0"
+                      placeholder="e.g. 1.00"
+                      value={capAmountInput}
+                      onChange={(e) => setCapAmountInput(e.target.value)}
+                      data-testid="usage-cap-amount-input"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    className="subtle-btn"
+                    data-testid="usage-save-workflow-cap-btn"
+                  >
+                    Set Cap
+                  </button>
+                  {summary.workflow_caps_usd && summary.workflow_caps_usd[capWorkflow] !== undefined && (
+                    <button
+                      type="button"
+                      className="subtle-btn"
+                      onClick={() => void handleClearWorkflowCap(capWorkflow)}
+                      data-testid="usage-clear-workflow-cap-btn"
+                    >
+                      Clear Cap
+                    </button>
+                  )}
+                </form>
                 {summary.by_source.length === 0 ? (
                   <p className="usage-empty" data-testid="usage-workflow-empty">
                     No workflow usage recorded in this scope yet.
@@ -362,7 +450,17 @@ export const UsageLedgerDrawer: React.FC<UsageLedgerDrawerProps> = ({
                         <div key={row.source} className="usage-row usage-workflow-row" data-testid={`usage-workflow-${row.source}`}>
                           <div className="usage-row-main usage-workflow-main">
                             <strong>{workflowLabel(row.source)}</strong>
-                            <span className="usage-workflow-share">{share}% of tokens</span>
+                            <span className="usage-workflow-share">
+                              {share}% of tokens · {(row.budget_share_percent ?? 0).toFixed(1)}% of daily budget
+                            </span>
+                            {row.cap_usd != null && (
+                              <span
+                                className={`usage-origin-pill usage-status-${row.cap_status ?? "healthy"}`}
+                                data-testid={`usage-workflow-cap-${row.source}`}
+                              >
+                                Cap {fmtUsd(row.cap_usd)} ({(row.cap_used_percent ?? 0).toFixed(1)}% · {(row.cap_status ?? "healthy").toUpperCase()})
+                              </span>
+                            )}
                             <div className="usage-budget-track usage-workflow-track" aria-hidden="true">
                               <div className="usage-budget-fill" style={{ width: `${Math.min(100, share)}%` }} />
                             </div>

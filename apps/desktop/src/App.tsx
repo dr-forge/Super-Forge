@@ -18,6 +18,7 @@ import { ResearchDrawer } from "./components/ResearchDrawer";
 import { GitWorkflowDrawer } from "./components/GitWorkflowDrawer";
 import { LiveMultimodalDrawer } from "./components/LiveMultimodalDrawer";
 import { Modeling3dDrawer } from "./components/Modeling3dDrawer";
+import { AudioOverviewDrawer } from "./components/AudioOverviewDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -468,6 +469,7 @@ export function App() {
   const [liveSessionActive, setLiveSessionActive] = useState(false);
   const [liveDrawerOpen, setLiveDrawerOpen] = useState(false);
   const [modeling3dOpen, setModeling3dOpen] = useState(false);
+  const [audioOverviewOpen, setAudioOverviewOpen] = useState(false);
   const dictationTimersRef = useRef<number[]>([]);
   // Monotonic run id: bumped on every new dictation run and on cancel, so an
   // in-flight async cleanup pass can detect cancellation and bail out.
@@ -1531,6 +1533,10 @@ export function App() {
         setModeling3dOpen(true);
         return;
       }
+      if (cmd === "/audio") {
+        setAudioOverviewOpen(true);
+        return;
+      }
       if (cmd === "/research") {
         setResearchInitialTopic(rawPrompt.slice(cmd.length).trim());
         setResearchDrawerOpen(true);
@@ -2092,6 +2098,7 @@ export function App() {
       { id: "new", label: "New chat", section: "Chat", shortcut: "Ctrl+K", onRun: handleNewChat },
       { id: "live-multimodal", label: "Live Multimodal Mode (/live)", section: "Workspace", shortcut: "/live", onRun: () => setLiveDrawerOpen(true) },
       { id: "modeling-3d", label: "3D Modeling Workbench (/3d)", section: "Workspace", shortcut: "/3d", onRun: () => setModeling3dOpen(true) },
+      { id: "audio-overview", label: "Audio Overview Studio (/audio)", section: "Workspace", shortcut: "/audio", onRun: () => setAudioOverviewOpen(true) },
       { id: "scheduled", label: "Open Scheduled Routines", section: "Workspace", shortcut: "/scheduled", onRun: () => setActiveView("scheduled") },
       { id: "artifacts", label: "Open Artifacts Gallery", section: "Workspace", onRun: () => setActiveView("artifacts") },
       { id: "projects", label: "Open Projects", section: "Workspace", onRun: () => setActiveView("projects") },
@@ -3057,6 +3064,29 @@ export function App() {
             : "Standard"
         }
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <AudioOverviewDrawer
+        open={audioOverviewOpen}
+        activeSessionTitle={activeSession?.title ?? "Active Chat"}
+        activeMessages={activeMessages}
+        onClose={() => setAudioOverviewOpen(false)}
+        onOpenInCanvas={(title, markdown) => {
+          setAudioOverviewOpen(false);
+          setActiveArtifact({ title, code: markdown });
+          setArtifacts((prev) => [
+            {
+              id: nextUid("art"),
+              title,
+              language: "markdown",
+              code: markdown,
+              source: "chat",
+              updatedAt: "Just now",
+              accent: "emerald",
+            },
+            ...prev,
+          ]);
+        }}
       />
 
       <Modeling3dDrawer

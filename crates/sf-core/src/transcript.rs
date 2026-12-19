@@ -174,8 +174,10 @@ pub fn count_occurrences(content: &str, query: &str, case_sensitive: bool) -> us
     count
 }
 
-/// Character index of the first occurrence of `query` in `content`.
-fn char_index_of(content: &str, query: &str, case_sensitive: bool) -> Option<usize> {
+/// Character span `(start, end)` of the first occurrence of `query` in `content`.
+/// Handles Unicode characters whose `to_lowercase()` expands to multiple chars
+/// (e.g. Turkish `'İ'` -> `"i\u{307}"`) consistently with `count_occurrences`.
+fn char_span_of(content: &str, query: &str, case_sensitive: bool) -> Option<(usize, usize)> {
     let chars: Vec<char> = content.chars().collect();
     let needle = fold(query, case_sensitive);
     if needle.is_empty() {
@@ -192,8 +194,8 @@ fn char_index_of(content: &str, query: &str, case_sensitive: bool) -> Option<usi
             }
             end += 1;
         }
-        if folded == needle {
-            return Some(start);
+        if folded.starts_with(&needle) {
+            return Some((start, end));
         }
     }
     None
@@ -208,10 +210,11 @@ pub fn build_snippet(content: &str, query: &str, case_sensitive: bool) -> String
         .chars()
         .collect();
     let flat_str: String = flat.iter().collect();
-    let at = char_index_of(&flat_str, query.trim(), case_sensitive).unwrap_or(0);
-    let qlen = query.trim().chars().count();
+    let flat_query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (at, match_end) = char_span_of(&flat_str, &flat_query, case_sensitive)
+        .unwrap_or((0, flat_query.chars().count().min(flat.len())));
     let start = at.saturating_sub(SNIPPET_CONTEXT_CHARS);
-    let end = (at + qlen + SNIPPET_CONTEXT_CHARS).min(flat.len());
+    let end = (match_end + SNIPPET_CONTEXT_CHARS).min(flat.len());
     let mut out = String::new();
     if start > 0 {
         out.push('…');
@@ -665,5 +668,41 @@ mod tests {
             ..export_req(TranscriptExportFormat::Json, TranscriptExportScope::ActiveBranch)
         };
         assert_eq!(export_transcript(&empty), Err(TranscriptError::EmptyTranscript));
+    }
+
+    #[test]
+    fn build_snippet_centers_on_multiline_and_multi_space_query_matches() {
+        let prefix = "introductory filler text ".repeat(12);
+        let content = format!("{prefix}error:\n  connection   refused on port 8080");
+        let query = "error:\n  connection   refused";
+        assert_eq!(count_occurrences(&content, query, false), 1);
+        let snippet = build_snippet(&content, query, false);
+        assert!(
+            snippet.contains("error: connection refused"),
+            "expected snippet to center on flattened multi-space/newline match, got: {snippet}"
+        );
+        assert!(
+            snippet.starts_with('…'),
+            "expected leading ellipsis when match is deep in message, got: {snippet}"
+        );
+    }
+
+    #[test]
+    fn build_snippet_centers_on_unicode_case_expanding_match() {
+        // Turkish capital dotted I ('İ', U+0130) expands to two chars ("i\u{307}") under to_lowercase().
+        // Before the fix, count_occurrences matched "i" against 'İ' but char_index_of returned None
+        // (because ['i', '\u{307}'] != ['i']) and build_snippet fell back to offset 0.
+        let no_i_prefix = "alpha beta gamma ".repeat(15);
+        let content = format!("{no_i_prefix}İstanbul hub");
+        assert_eq!(count_occurrences(&content, "i", false), 1);
+        let snippet = build_snippet(&content, "i", false);
+        assert!(
+            snippet.contains("İstanbul"),
+            "expected snippet to center on case-expanding İ for query 'i', got: {snippet}"
+        );
+        assert!(
+            snippet.starts_with('…'),
+            "expected leading ellipsis when match is deep in message, got: {snippet}"
+        );
     }
 }
