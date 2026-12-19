@@ -700,4 +700,150 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.getByTestId("send-btn").click();
     await expect(page.getByTestId("chat-mode-toggle")).toHaveText("Chat");
   });
+
+  test("Multi-turn context regression: follow-up prompts send prior turns of the active branch", async ({ page }) => {
+    await page.goto("/");
+    const bodies: { messages: { role: string; content: string }[] }[] = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/v1/chat/completions") && req.method() === "POST") {
+        const body = req.postDataJSON();
+        const isRoute = body.messages?.some((m: { content: string }) => m.content.includes("ROUTE_TASK"));
+        if (!isRoute) bodies.push(body);
+      }
+    });
+
+    await page.getByTestId("prompt-input").fill("My project codename is BLUEBIRD");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+    await expect(page.getByTestId("message-assistant").first()).not.toContainText("Thinking…");
+
+    await page.getByTestId("prompt-input").fill("What is my project codename?");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(2, { timeout: 5000 });
+    await expect.poll(() => bodies.length).toBe(2);
+
+    const second = bodies[1].messages;
+    expect(second[second.length - 1]).toEqual({ role: "user", content: "What is my project codename?" });
+    expect(second.some((m) => m.role === "user" && m.content === "My project codename is BLUEBIRD")).toBe(true);
+    expect(second.some((m) => m.role === "assistant" && m.content.includes("BLUEBIRD"))).toBe(true);
+    // Workspace rules & memory are injected for normal chats.
+    expect(second[0].role).toBe("system");
+    expect(second[0].content).toContain("Workspace rules & memory (SUPERFORGE.md)");
+  });
+
+  test("Interactive Conversation Branching: per-message Fork, sibling switcher, and ancestor-only context", async ({ page }) => {
+    await page.goto("/");
+    const bodies: { messages: { role: string; content: string }[] }[] = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/v1/chat/completions") && req.method() === "POST") {
+        const body = req.postDataJSON();
+        const isRoute = body.messages?.some((m: { content: string }) => m.content.includes("ROUTE_TASK"));
+        if (!isRoute) bodies.push(body);
+      }
+    });
+    const send = async (text: string, assistantCount: number) => {
+      await page.getByTestId("prompt-input").fill(text);
+      await page.getByTestId("send-btn").click();
+      await expect(page.getByTestId("message-assistant")).toHaveCount(assistantCount, { timeout: 5000 });
+      await expect(page.getByTestId("message-assistant").last()).not.toContainText("Thinking…");
+    };
+
+    await send("Plan ALPHA root question", 1);
+    await send("Continue ORIGINALPATH follow up", 2);
+    await expect(page.getByTestId("active-branch-indicator")).toHaveCount(0);
+
+    // Fork from the first assistant reply
+    await page.getByTestId("message-assistant").first().hover();
+    await page.getByTestId("message-assistant").first().getByTestId("message-fork-btn").click();
+    await expect(page.getByTestId("branch-pending-row")).toBeVisible();
+    await expect(page.getByTestId("message-user")).toHaveCount(1);
+    await expect(page.getByTestId("messages-list")).not.toContainText("ORIGINALPATH");
+
+    await send("Try ALTERNATEPATH instead", 2);
+    await expect(page.getByTestId("messages-list")).toContainText("ALTERNATEPATH");
+    await expect(page.getByTestId("messages-list")).not.toContainText("ORIGINALPATH");
+    await expect(page.getByTestId("active-branch-indicator")).toContainText("2 branches");
+    const switcher = page.getByTestId("branch-switcher");
+    await expect(switcher).toHaveCount(1);
+    await expect(page.getByTestId("branch-switcher-label")).toHaveText("2 / 2");
+
+    // Follow-up on branch 2 sends ancestors + branch 2 only (no inactive sibling leakage)
+    await send("Summarize BRANCHTWOFOLLOW", 3);
+    await expect.poll(() => bodies.length).toBe(4);
+    const branchTwo = bodies[3].messages.map((m) => m.content).join("\n");
+    expect(branchTwo).toContain("Plan ALPHA root question");
+    expect(branchTwo).toContain("ALTERNATEPATH");
+    expect(branchTwo).toContain("Summarize BRANCHTWOFOLLOW");
+    expect(branchTwo).not.toContain("ORIGINALPATH");
+
+    // Switch back to branch 1 via the inline switcher
+    await page.getByTestId("branch-prev-btn").click();
+    await expect(page.getByTestId("branch-switcher-label")).toHaveText("1 / 2");
+    await expect(page.getByTestId("messages-list")).toContainText("ORIGINALPATH");
+    await expect(page.getByTestId("messages-list")).not.toContainText("ALTERNATEPATH");
+    await expect(page.getByTestId("message-assistant")).toHaveCount(2);
+
+    await send("Summarize BRANCHONEFOLLOW", 3);
+    await expect.poll(() => bodies.length).toBe(5);
+    const branchOne = bodies[4].messages.map((m) => m.content).join("\n");
+    expect(branchOne).toContain("Plan ALPHA root question");
+    expect(branchOne).toContain("ORIGINALPATH");
+    expect(branchOne).not.toContain("ALTERNATEPATH");
+    expect(branchOne).not.toContain("BRANCHTWOFOLLOW");
+
+    // Branch tree survives reload
+    await page.reload();
+    await expect(page.getByTestId("active-branch-indicator")).toContainText("2 branches");
+    await expect(page.getByTestId("messages-list")).toContainText("BRANCHONEFOLLOW");
+    await page.getByTestId("branch-next-btn").click();
+    await expect(page.getByTestId("messages-list")).toContainText("BRANCHTWOFOLLOW");
+    await expect(page.getByTestId("messages-list")).not.toContainText("BRANCHONEFOLLOW");
+  });
+
+  test("Rules & Memory export to local Markdown/JSON files and Temporary (No-Memory) chat", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-tab-rules").click();
+    const rulesText = await page.getByTestId("rules-textarea").inputValue();
+    expect(rulesText.length).toBeGreaterThan(0);
+
+    const mdDownload = page.waitForEvent("download");
+    await page.getByTestId("export-rules-md-btn").click();
+    const md = await mdDownload;
+    expect(md.suggestedFilename()).toBe("SUPERFORGE.md");
+    const fs = await import("node:fs");
+    expect(fs.readFileSync((await md.path())!, "utf8")).toBe(rulesText);
+
+    const jsonDownload = page.waitForEvent("download");
+    await page.getByTestId("export-rules-json-btn").click();
+    const json = await jsonDownload;
+    expect(json.suggestedFilename()).toBe("SUPERFORGE.json");
+    const parsed = JSON.parse(fs.readFileSync((await json.path())!, "utf8"));
+    expect(parsed.filename).toBe("SUPERFORGE.md");
+    expect(parsed.content).toBe(rulesText);
+    expect(parsed.storage).toBe("local");
+    await page.keyboard.press("Escape");
+    await page.getByTestId("close-settings-btn").click();
+
+    // Temporary chat from the home screen
+    const bodies: { messages: { role: string; content: string }[] }[] = [];
+    page.on("request", (req) => {
+      if (req.url().includes("/v1/chat/completions") && req.method() === "POST") {
+        const body = req.postDataJSON();
+        const isRoute = body.messages?.some((m: { content: string }) => m.content.includes("ROUTE_TASK"));
+        if (!isRoute) bodies.push(body);
+      }
+    });
+    await page.getByTestId("home-temporary-chat-toggle").click();
+    await page.getByTestId("prompt-input").fill("Private TEMPORARYCHAT question");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+    await expect(page.getByTestId("temporary-chat-pill")).toBeVisible();
+    await expect.poll(() => bodies.length).toBe(1);
+    expect(bodies[0].messages.some((m) => m.content.includes("Workspace rules & memory"))).toBe(false);
+
+    await page.reload();
+    await expect(page.getByTestId("chat-list")).not.toContainText("TEMPORARYCHAT");
+    await expect(page.locator("body")).not.toContainText("Private TEMPORARYCHAT question");
+  });
 });

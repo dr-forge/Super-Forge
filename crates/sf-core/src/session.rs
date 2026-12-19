@@ -258,6 +258,218 @@ impl ChatSession {
     }
 }
 
+/// One sibling alternative at a fork point, with 1-based position among siblings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SiblingBranch {
+    /// First node of this sibling branch (direct child of the fork point).
+    pub node_id: Uuid,
+    /// Deepest descendant leaf reached by following the most recently created child.
+    pub leaf_id: Uuid,
+    pub index: usize,
+    pub count: usize,
+    pub is_active: bool,
+    pub preview: String,
+}
+
+/// A message exchanged with the model, in OpenAI-compatible role/content shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContextMessage {
+    pub role: String,
+    pub content: String,
+}
+
+const BRANCH_PREVIEW_CHARS: usize = 72;
+
+impl ChatSession {
+    /// Forks the conversation at `node_id`: moves the active head back to that message so the
+    /// next appended message becomes a new sibling branch. All existing descendants are kept.
+    pub fn fork_at(&mut self, node_id: Uuid) -> Result<(), SessionError> {
+        self.switch_head(node_id)
+    }
+
+    fn ordered_children(&self, parent_id: Option<Uuid>) -> Vec<&MessageNode> {
+        let mut children: Vec<&MessageNode> = self
+            .nodes
+            .values()
+            .filter(|n| n.parent_id == parent_id)
+            .collect();
+        children.sort_by(|a, b| {
+            a.created_at_ms
+                .cmp(&b.created_at_ms)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        children
+    }
+
+    /// Follows the most recently created child from `node_id` down to a leaf.
+    pub fn latest_leaf_from(&self, node_id: Uuid) -> Result<Uuid, SessionError> {
+        if !self.nodes.contains_key(&node_id) {
+            return Err(SessionError::NodeNotFound(node_id));
+        }
+        let mut cursor = node_id;
+        let mut seen = HashSet::new();
+        while seen.insert(cursor) {
+            match self.ordered_children(Some(cursor)).last() {
+                Some(child) => cursor = child.id,
+                None => break,
+            }
+        }
+        Ok(cursor)
+    }
+
+    /// Lists the sibling branches that start at the children of `fork_point` (or the root
+    /// messages when `fork_point` is `None`). A sibling is active when it lies on the active path.
+    pub fn sibling_branches_at(
+        &self,
+        fork_point: Option<Uuid>,
+    ) -> Result<Vec<SiblingBranch>, SessionError> {
+        if let Some(id) = fork_point {
+            if !self.nodes.contains_key(&id) {
+                return Err(SessionError::NodeNotFound(id));
+            }
+        }
+        let active: HashSet<Uuid> = self.active_path().iter().map(|n| n.id).collect();
+        let children = self.ordered_children(fork_point);
+        let count = children.len();
+        children
+            .into_iter()
+            .enumerate()
+            .map(|(i, child)| {
+                let preview: String = child.content.chars().take(BRANCH_PREVIEW_CHARS).collect();
+                Ok(SiblingBranch {
+                    node_id: child.id,
+                    leaf_id: self.latest_leaf_from(child.id)?,
+                    index: i + 1,
+                    count,
+                    is_active: active.contains(&child.id),
+                    preview,
+                })
+            })
+            .collect()
+    }
+
+    /// Switches the active branch to the sibling `node_id`, restoring that branch's latest leaf.
+    pub fn switch_to_branch(&mut self, node_id: Uuid) -> Result<Uuid, SessionError> {
+        let leaf = self.latest_leaf_from(node_id)?;
+        self.active_head = Some(leaf);
+        Ok(leaf)
+    }
+
+    /// Strict ancestor-only context for the active branch: the root-to-head path, which never
+    /// contains nodes from inactive sibling branches and always preserves every ancestor.
+    pub fn active_context_path(&self) -> Vec<&MessageNode> {
+        self.active_path()
+    }
+}
+
+/// Maps a context path to role/content messages for the model request.
+pub fn context_messages(path: &[&MessageNode]) -> Vec<ContextMessage> {
+    path.iter()
+        .map(|n| ContextMessage {
+            role: match n.role {
+                Role::System => "system",
+                Role::User => "user",
+                Role::Assistant => "assistant",
+                Role::Tool => "tool",
+            }
+            .to_string(),
+            content: n.content.clone(),
+        })
+        .collect()
+}
+
+/// Sibling branches grouped under one fork point (`None` = conversation roots).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchFork {
+    pub fork_point: Option<Uuid>,
+    pub siblings: Vec<SiblingBranch>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchAction {
+    #[default]
+    Inspect,
+    Fork,
+    Switch,
+}
+
+/// Full branch view of a session: active head, ancestor-only active path, model context,
+/// total branch (leaf) count, and every fork point relevant to the active branch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchView {
+    pub active_head: Option<Uuid>,
+    pub active_path: Vec<Uuid>,
+    pub context: Vec<ContextMessage>,
+    pub branch_count: usize,
+    pub forks: Vec<BranchFork>,
+}
+
+/// Rebuilds a session from a client-owned node list and active head.
+pub fn session_from_nodes(
+    nodes: Vec<MessageNode>,
+    active_head: Option<Uuid>,
+) -> Result<ChatSession, SessionError> {
+    let mut session = ChatSession::new("branch-view");
+    session.nodes = nodes.into_iter().map(|n| (n.id, n)).collect();
+    if let Some(head) = active_head {
+        if !session.nodes.contains_key(&head) {
+            return Err(SessionError::NodeNotFound(head));
+        }
+    }
+    session.active_head = active_head;
+    Ok(session)
+}
+
+impl ChatSession {
+    /// Applies a branch action: `Fork` moves the head to `node_id`, `Switch` restores the
+    /// latest leaf of the sibling branch starting at `node_id`, `Inspect` changes nothing.
+    pub fn apply_branch_action(
+        &mut self,
+        action: BranchAction,
+        node_id: Option<Uuid>,
+    ) -> Result<(), SessionError> {
+        match (action, node_id) {
+            (BranchAction::Inspect, _) => Ok(()),
+            (BranchAction::Fork, Some(id)) => self.fork_at(id),
+            (BranchAction::Switch, Some(id)) => self.switch_to_branch(id).map(|_| ()),
+            (_, None) => Err(SessionError::EmptySession),
+        }
+    }
+
+    pub fn branch_view(&self) -> BranchView {
+        let path = self.active_context_path();
+        let mut fork_points: Vec<Option<Uuid>> = Vec::new();
+        for node in &path {
+            if !fork_points.contains(&node.parent_id) {
+                fork_points.push(node.parent_id);
+            }
+        }
+        if let Some(head) = self.active_head {
+            if !self.children_of(head).is_empty() && !fork_points.contains(&Some(head)) {
+                fork_points.push(Some(head));
+            }
+        }
+        let mut forks = Vec::new();
+        for fork_point in fork_points {
+            let siblings = self.sibling_branches_at(fork_point).unwrap_or_default();
+            // Relevant when several siblings exist, or when the user just forked at this
+            // point (head == fork point) and may want to switch back into an existing branch.
+            let pending_fork = fork_point.is_some() && fork_point == self.active_head;
+            if siblings.len() > 1 || (pending_fork && !siblings.is_empty()) {
+                forks.push(BranchFork { fork_point, siblings });
+            }
+        }
+        BranchView {
+            active_head: self.active_head,
+            active_path: path.iter().map(|n| n.id).collect(),
+            context: context_messages(&path),
+            branch_count: self.leaf_nodes().len(),
+            forks,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -340,5 +552,86 @@ mod tests {
         assert_eq!(report.restored_message_count, 2);
         assert_eq!(report.removed_message_count, 0);
         assert!(!report.restores_artifact);
+    }
+
+    fn forked_fixture() -> (ChatSession, [Uuid; 8]) {
+        // u1 -> a1 -> u2 -> a2 (branch 1)
+        //          \-> u2b -> a2b -> u3b -> a3b (branch 2)
+        //   \-> u1c (root-level sibling branch 2)
+        let mut s = ChatSession::new("Forks");
+        let u1 = s.append_message(Role::User, "u1 root", None, 100);
+        let a1 = s.append_message(Role::Assistant, "a1 reply", None, 200);
+        let u2 = s.append_message(Role::User, "u2 branch one", None, 300);
+        let a2 = s.append_message(Role::Assistant, "a2 branch one reply", None, 400);
+        s.fork_at(a1).expect("fork at a1");
+        let u2b = s.append_message(Role::User, "u2b branch two", None, 500);
+        let a2b = s.append_message(Role::Assistant, "a2b branch two reply", None, 600);
+        let u3b = s.append_message(Role::User, "u3b follow up", None, 700);
+        let a3b = s.append_message(Role::Assistant, "a3b follow up reply", None, 800);
+        (s, [u1, a1, u2, a2, u2b, a2b, u3b, a3b])
+    }
+
+    #[test]
+    fn active_context_path_excludes_inactive_siblings_and_keeps_all_ancestors() {
+        let (mut s, [u1, a1, u2, a2, u2b, a2b, u3b, a3b]) = forked_fixture();
+        let texts = |s: &ChatSession| -> Vec<String> {
+            s.active_context_path().iter().map(|n| n.content.clone()).collect()
+        };
+        assert_eq!(
+            texts(&s),
+            vec!["u1 root", "a1 reply", "u2b branch two", "a2b branch two reply", "u3b follow up", "a3b follow up reply"]
+        );
+
+        s.switch_to_branch(u2).expect("switch to branch one");
+        assert_eq!(s.active_head, Some(a2));
+        assert_eq!(
+            texts(&s),
+            vec!["u1 root", "a1 reply", "u2 branch one", "a2 branch one reply"]
+        );
+        let ids: Vec<Uuid> = s.active_context_path().iter().map(|n| n.id).collect();
+        assert_eq!(ids, vec![u1, a1, u2, a2]);
+        for inactive in [u2b, a2b, u3b, a3b] {
+            assert!(!ids.contains(&inactive), "inactive sibling branch leaked");
+        }
+
+        // Forking back to an ancestor keeps the ancestor chain and drops every descendant branch.
+        s.fork_at(a1).expect("fork");
+        assert_eq!(texts(&s), vec!["u1 root", "a1 reply"]);
+        assert_eq!(s.leaf_nodes().len(), 2);
+    }
+
+    #[test]
+    fn sibling_branches_report_one_based_index_count_and_active_flag() {
+        let (mut s, [_u1, a1, u2, a2, u2b, _a2b, _u3b, a3b]) = forked_fixture();
+        let siblings = s.sibling_branches_at(Some(a1)).expect("siblings");
+        assert_eq!(siblings.len(), 2);
+        assert_eq!((siblings[0].node_id, siblings[0].index, siblings[0].count), (u2, 1, 2));
+        assert_eq!((siblings[1].node_id, siblings[1].index, siblings[1].count), (u2b, 2, 2));
+        assert_eq!(siblings[0].leaf_id, a2);
+        assert_eq!(siblings[1].leaf_id, a3b);
+        assert!(!siblings[0].is_active);
+        assert!(siblings[1].is_active);
+
+        let leaf = s.switch_to_branch(siblings[0].node_id).expect("switch");
+        assert_eq!(leaf, a2);
+        let after = s.sibling_branches_at(Some(a1)).expect("siblings");
+        assert!(after[0].is_active && !after[1].is_active);
+
+        let roots = s.sibling_branches_at(None).expect("roots");
+        assert_eq!(roots.len(), 1);
+        assert_eq!(roots[0].index, 1);
+
+        let bogus = Uuid::new_v4();
+        assert_eq!(s.sibling_branches_at(Some(bogus)), Err(SessionError::NodeNotFound(bogus)));
+        assert_eq!(s.fork_at(bogus), Err(SessionError::NodeNotFound(bogus)));
+    }
+
+    #[test]
+    fn context_messages_map_roles_in_path_order() {
+        let (s, _) = forked_fixture();
+        let msgs = context_messages(&s.active_context_path());
+        assert_eq!(msgs[0].role, "user");
+        assert_eq!(msgs[1].role, "assistant");
+        assert_eq!(msgs.len(), 6);
     }
 }

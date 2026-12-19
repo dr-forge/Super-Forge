@@ -23,6 +23,8 @@ pub use routines::{
 };
 pub use rules::{default_mcp_plugins, McpPlugin, WorkspaceRules};
 pub use session::{
+    context_messages, session_from_nodes, BranchAction, BranchFork, BranchView, ContextMessage,
+    SiblingBranch,
     plan_checkpoint_rewind, ChatSession, Checkpoint, CheckpointKind, MessageNode, RestoreScope,
     RewindReport, Role, SessionError, REWIND_EXTERNAL_SCOPE_NOTE,
 };

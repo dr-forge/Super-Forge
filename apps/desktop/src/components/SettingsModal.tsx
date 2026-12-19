@@ -43,6 +43,18 @@ interface SettingsModalProps {
   onTestDictationHud: () => void;
 }
 
+function downloadLocalFile(filename: string, content: string, mime: string) {
+  const blob = new Blob([content], { type: mime + ";charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
 const TABS: { id: SettingsTab; label: string }[] = [
   { id: "models", label: "Models" },
   { id: "appearance", label: "Appearance" },
@@ -360,6 +372,44 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   >
                     {rulesSavedNotice ? "Saved" : "Save rules"}
                   </button>
+                </div>
+                <div className="rules-export-row" data-testid="rules-export-row">
+                  <span className="settings-hint">
+                    Stored locally on this device. Export your rules &amp; memory as a local file anytime.
+                  </span>
+                  <div className="rules-export-actions">
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      data-testid="export-rules-md-btn"
+                      onClick={() => downloadLocalFile(rules.filename, rules.content, "text/markdown")}
+                    >
+                      Export Markdown
+                    </button>
+                    <button
+                      type="button"
+                      className="secondary-btn"
+                      data-testid="export-rules-json-btn"
+                      onClick={() =>
+                        downloadLocalFile(
+                          rules.filename.replace(/\.md$/i, "") + ".json",
+                          JSON.stringify(
+                            {
+                              filename: rules.filename,
+                              content: rules.content,
+                              storage: "local",
+                              exported_at: new Date().toISOString(),
+                            },
+                            null,
+                            2
+                          ),
+                          "application/json"
+                        )
+                      }
+                    >
+                      Export JSON
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   className="rules-editor"

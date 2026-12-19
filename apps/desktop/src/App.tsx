@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArtifactCanvas } from "./components/ArtifactCanvas";
 import { ChatSidebar } from "./components/ChatSidebar";
 import { CommandPalette, PaletteAction } from "./components/CommandPalette";
@@ -29,11 +29,20 @@ import {
   fetchWorkspaceRules,
   parseExecutionPlan,
   planCheckpointRewind,
+  resolveConversationBranch,
   routeTaskViaDecisionModel,
   runRoutineNow,
   streamChatCompletion,
   toggleRoutine,
 } from "./lib/api";
+import {
+  activeBranchMessages,
+  newNodeId,
+  normalizeMessageTree,
+  resolveBranchesLocally,
+  type BranchAction,
+  type BranchView,
+} from "./lib/branches";
 import {
   ActiveView,
   ArtifactItem,
@@ -241,10 +250,21 @@ export function App() {
 
   const [sessions, setSessions] = useState<ChatSessionItem[]>(() => {
     if (persisted.sessions && persisted.sessions.length > 0) {
-      return persisted.sessions.map((s) => ({
-        ...s,
-        messages: s.messages.map((m) => ({ ...m, streaming: false })),
-      }));
+      return persisted.sessions.map((s) => {
+        const messages = normalizeMessageTree(s.messages);
+        const headKnown =
+          s.activeHeadId === null ||
+          (typeof s.activeHeadId === "string" && messages.some((m) => m.id === s.activeHeadId));
+        return {
+          ...s,
+          messages,
+          activeHeadId: headKnown
+            ? s.activeHeadId
+            : messages.length > 0
+              ? messages[messages.length - 1].id
+              : null,
+        };
+      });
     }
     return [makeSession()];
   });
@@ -263,6 +283,35 @@ export function App() {
     () => sessions.find((s) => s.id === activeSessionId) ?? sessions[0],
     [sessions, activeSessionId]
   );
+
+  // Strict ancestor-only path of the active branch (never includes inactive sibling branches).
+  const activeMessages = useMemo(
+    () =>
+      activeSession
+        ? activeBranchMessages(activeSession.messages, activeSession.activeHeadId)
+        : [],
+    [activeSession]
+  );
+
+  // Branch view (fork points + sibling switchers) resolved by sf-core via the mock server.
+  const [branchView, setBranchView] = useState<BranchView | null>(null);
+  useEffect(() => {
+    if (!activeSession) {
+      setBranchView(null);
+      return;
+    }
+    const head = activeSession.activeHeadId ?? null;
+    setBranchView(resolveBranchesLocally(activeSession.messages, head));
+    let cancelled = false;
+    resolveConversationBranch(activeSession.messages, head)
+      .then((view) => {
+        if (!cancelled) setBranchView(view);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSession]);
 
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>(
     persisted.artifacts && persisted.artifacts.length > 0 ? persisted.artifacts : INITIAL_ARTIFACTS
@@ -365,10 +414,19 @@ export function App() {
   // Persist workspace state cleanly to localStorage
   useEffect(() => {
     try {
+      const persistedSessions = sessions
+        .filter((s) => !s.temporary)
+        .map((s) => ({
+          ...s,
+          // Never persist half-streamed replies.
+          messages: s.messages.filter((m) => !(m.streaming && !m.content)),
+        }));
       const payload: PersistedState = {
         theme,
-        sessions,
-        activeSessionId,
+        sessions: persistedSessions,
+        activeSessionId: persistedSessions.some((s) => s.id === activeSessionId)
+          ? activeSessionId
+          : persistedSessions[0]?.id ?? "",
         projects,
         activeProjectId,
         artifacts,
@@ -518,8 +576,8 @@ export function App() {
   const handleCreateCheckpoint = useCallback(
     (customLabel?: string) => {
       if (!activeSession) return;
-      const count = activeSession.messages.length;
-      const lastMsg = activeSession.messages[count - 1];
+      const count = activeMessages.length;
+      const lastMsg = activeMessages[count - 1];
       const cp: ChatCheckpoint = {
         id: nextUid("cp"),
         label:
@@ -539,7 +597,7 @@ export function App() {
       }));
       return cp.label;
     },
-    [activeSession, activeArtifact, updateActiveSession]
+    [activeSession, activeMessages, activeArtifact, updateActiveSession]
   );
 
   const handleRewindToCheckpoint = useCallback(
@@ -552,19 +610,35 @@ export function App() {
 
       stopActiveStream();
       const report = await planCheckpointRewind({
-        current_message_count: activeSession.messages.length,
+        current_message_count: activeMessages.length,
         target_message_count: target.messageCount,
         checkpoint_label: target.label,
         scope,
         checkpoints_after_target: checkpointsAfterTarget,
       });
 
-      updateActiveSession((s) => ({
-        ...s,
-        messages: s.messages.slice(0, report.restored_message_count),
-        checkpoints: s.checkpoints.slice(0, idx + 1),
-        updatedAt: nowLabel(),
-      }));
+      updateActiveSession((s) => {
+        const path = activeBranchMessages(s.messages, s.activeHeadId);
+        const keep = path.slice(0, report.restored_message_count);
+        // Drop the active-branch messages after the checkpoint (linear chats behave as before).
+        const removed = new Set(path.slice(report.restored_message_count).map((m) => m.id));
+        let messages = s.messages.filter((m) => !removed.has(m.id));
+        // Branches hanging off removed nodes go with them.
+        let changed = true;
+        while (changed) {
+          const alive = new Set(messages.map((m) => m.id));
+          const next = messages.filter((m) => !m.parentId || alive.has(m.parentId));
+          changed = next.length !== messages.length;
+          messages = next;
+        }
+        return {
+          ...s,
+          messages,
+          activeHeadId: keep.length > 0 ? keep[keep.length - 1].id : null,
+          checkpoints: s.checkpoints.slice(0, idx + 1),
+          updatedAt: nowLabel(),
+        };
+      });
 
       if (report.restores_artifact) {
         setActiveArtifact(target.artifactSnapshot ?? null);
@@ -576,16 +650,16 @@ export function App() {
       );
       return true;
     },
-    [activeSession, stopActiveStream, updateActiveSession]
+    [activeSession, activeMessages, stopActiveStream, updateActiveSession]
   );
 
   const handleCompactSession = useCallback(() => {
-    if (!activeSession || activeSession.messages.length === 0) return false;
-    const count = activeSession.messages.length;
-    const userPrompts = activeSession.messages
+    if (!activeSession || activeMessages.length === 0) return false;
+    const count = activeMessages.length;
+    const userPrompts = activeMessages
       .filter((m) => m.role === "user")
       .map((m) => m.content.replace(/\s+/g, " ").trim().slice(0, 80));
-    const lastAssistant = [...activeSession.messages]
+    const lastAssistant = [...activeMessages]
       .reverse()
       .find((m) => m.role === "assistant" && m.modelUsed !== "super-forge");
     const recapLines = [
@@ -597,13 +671,16 @@ export function App() {
         ? [`- Latest conclusion: ${lastAssistant.content.replace(/\s+/g, " ").trim().slice(0, 160)}`]
         : []),
     ];
+    const recapId = newNodeId();
     updateActiveSession((s) => ({
       ...s,
       updatedAt: nowLabel(),
       checkpoints: [],
+      activeHeadId: recapId,
       messages: [
         {
-          id: nextUid("compact"),
+          id: recapId,
+          parentId: null,
           role: "assistant",
           content: recapLines.join("\n"),
           modelUsed: "super-forge",
@@ -613,17 +690,21 @@ export function App() {
     }));
     setRewindNotice(null);
     return true;
-  }, [activeSession, updateActiveSession]);
+  }, [activeSession, activeMessages, updateActiveSession]);
 
   const handleBranchSession = useCallback(
     (systemNote?: string) => {
       if (!activeSession) return null;
       const branchIndex = sessions.length + 1;
       const branchName = `branch-${branchIndex}`;
-      const forkedMessages: ChatMessageItem[] = [...activeSession.messages];
+      const forkedMessages: ChatMessageItem[] = [
+        ...activeBranchMessages(activeSession.messages, activeSession.activeHeadId),
+      ];
       if (systemNote) {
         forkedMessages.push({
-          id: nextUid("sys"),
+          id: newNodeId(),
+          parentId: forkedMessages.length > 0 ? forkedMessages[forkedMessages.length - 1].id : null,
+          createdAtMs: Date.now(),
           role: "assistant",
           content: systemNote.replace("{branch}", branchName),
           modelUsed: "super-forge",
@@ -643,6 +724,7 @@ export function App() {
         pinned: false,
         updatedAt: nowLabel(),
         messages: forkedMessages,
+        activeHeadId: forkedMessages.length > 0 ? forkedMessages[forkedMessages.length - 1].id : null,
         checkpoints: [...activeSession.checkpoints],
       };
       setSessions((prev) => [forked, ...prev]);
@@ -665,20 +747,27 @@ export function App() {
 
   const appendSystemNote = useCallback(
     (content: string) => {
-      updateActiveSession((s) => ({
-        ...s,
-        updatedAt: nowLabel(),
-        messages: [
-          ...s.messages,
-          {
-            id: nextUid("sys"),
-            role: "assistant",
-            content,
-            modelUsed: "super-forge",
-            timestamp: nowLabel(),
-          },
-        ],
-      }));
+      const noteId = newNodeId();
+      updateActiveSession((s) => {
+        const path = activeBranchMessages(s.messages, s.activeHeadId);
+        return {
+          ...s,
+          updatedAt: nowLabel(),
+          activeHeadId: noteId,
+          messages: [
+            ...s.messages,
+            {
+              id: noteId,
+              parentId: path.length > 0 ? path[path.length - 1].id : null,
+              createdAtMs: Date.now(),
+              role: "assistant",
+              content,
+              modelUsed: "super-forge",
+              timestamp: nowLabel(),
+            },
+          ],
+        };
+      });
     },
     [updateActiveSession]
   );
@@ -918,7 +1007,7 @@ export function App() {
       }
       if (cmd === "/clear") {
         stopActiveStream();
-        updateActiveSession((s) => ({ ...s, messages: [], checkpoints: [], updatedAt: nowLabel() }));
+        updateActiveSession((s) => ({ ...s, messages: [], activeHeadId: null, checkpoints: [], updatedAt: nowLabel() }));
         setActiveArtifact(null);
         setRewindNotice(null);
         return;
@@ -1011,16 +1100,29 @@ export function App() {
     setAttachedFiles([]);
 
     const targetSessionId = activeSession.id;
+    const priorPath = activeBranchMessages(activeSession.messages, activeSession.activeHeadId);
+    const priorContext: { role: string; content: string }[] = [];
+    if (!activeSession.temporary && rules.content.trim()) {
+      priorContext.push({
+        role: "system",
+        content: "Workspace rules & memory (" + rules.filename + "):\n" + rules.content.trim(),
+      });
+    }
+    for (const m of priorPath) {
+      if (m.content.trim()) priorContext.push({ role: m.role, content: m.content });
+    }
     const userMsg: ChatMessageItem = {
-      id: nextUid("u"),
+      id: newNodeId(),
+      parentId: priorPath.length > 0 ? priorPath[priorPath.length - 1].id : null,
+      createdAtMs: Date.now(),
       role: "user",
       content: prompt,
       skillUsed,
       timestamp: nowLabel(),
     };
 
-    const assistantId = nextUid("a");
-    const isFirstMessage = activeSession.messages.length === 0;
+    const assistantId = newNodeId();
+    const isFirstMessage = priorPath.length === 0;
     const derivedTitle = isFirstMessage
       ? rawPrompt.slice(0, 36) + (rawPrompt.length > 36 ? "…" : "")
       : activeSession.title;
@@ -1041,10 +1143,10 @@ export function App() {
 
     const autoCheckpoint: ChatCheckpoint = {
       id: nextUid("cp-auto"),
-      label: `Before prompt #${activeSession.messages.filter((m) => m.role === "user").length + 1}`,
+      label: `Before prompt #${priorPath.filter((m) => m.role === "user").length + 1}`,
       kind: "auto_before_prompt",
       preview: rawPrompt.slice(0, 72) + (rawPrompt.length > 72 ? "…" : ""),
-      messageCount: activeSession.messages.length,
+      messageCount: priorPath.length,
       artifactSnapshot: activeArtifact ? { ...activeArtifact } : null,
       timestamp: nowLabel(),
     };
@@ -1057,12 +1159,15 @@ export function App() {
               ...s,
               title: derivedTitle,
               updatedAt: nowLabel(),
+              activeHeadId: assistantId,
               checkpoints: [...s.checkpoints, autoCheckpoint],
               messages: [
                 ...s.messages,
                 userMsg,
                 {
                   id: assistantId,
+                  parentId: userMsg.id,
+                  createdAtMs: Date.now() + 1,
                   role: "assistant",
                   content: "",
                   streaming: true,
@@ -1126,7 +1231,8 @@ export function App() {
         persistentMode,
         requestedMaxTokens,
         abortController.signal,
-        effectivePlanMode
+        effectivePlanMode,
+        priorContext
       );
 
       const extracted = extractFirstCodeBlock(result.content);
@@ -1290,6 +1396,29 @@ export function App() {
     void handleSubmit(execPrompt, false);
   }, [activeSession?.id, isStreaming, handleSubmit]);
 
+  const runBranchAction = useCallback(
+    async (action: BranchAction, nodeId: string) => {
+      if (!activeSession || isStreaming) return;
+      const head = activeSession.activeHeadId ?? null;
+      let view: BranchView;
+      try {
+        view = await resolveConversationBranch(activeSession.messages, head, action, nodeId);
+      } catch {
+        view = resolveBranchesLocally(activeSession.messages, head, action, nodeId);
+      }
+      const sessionId = activeSession.id;
+      setSessions((prev) =>
+        prev.map((s) => (s.id === sessionId ? { ...s, activeHeadId: view.active_head } : s))
+      );
+      setBranchView(view);
+    },
+    [activeSession, isStreaming]
+  );
+
+  const handleToggleTemporary = useCallback(() => {
+    updateActiveSession((s) => ({ ...s, temporary: !s.temporary }));
+  }, [updateActiveSession]);
+
   // Global keyboard shortcuts (Ctrl/Cmd+K or Ctrl/Cmd+P for Search/Command Palette, Esc for Dictation)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1346,8 +1475,8 @@ export function App() {
   );
 
   const sessionContextTokens = useMemo(() => {
-    if (!activeSession || activeSession.messages.length === 0) return 0;
-    const est = activeSession.messages.reduce(
+    if (!activeSession || activeMessages.length === 0) return 0;
+    const est = activeMessages.reduce(
       (sum, m) => sum + Math.max(12, Math.ceil(m.content.length / 4)),
       0
     );
@@ -1385,8 +1514,12 @@ export function App() {
 
   const handleInsertSubAgentSynthesis = (report: SubAgentBatchReport) => {
     if (!activeSession) return;
+    const synthId = newNodeId();
+    const synthPath = activeBranchMessages(activeSession.messages, activeSession.activeHeadId);
     const msg: ChatMessageItem = {
-      id: `msg-subagents-${Date.now()}`,
+      id: synthId,
+      parentId: synthPath.length > 0 ? synthPath[synthPath.length - 1].id : null,
+      createdAtMs: Date.now(),
       role: "assistant",
       content: report.synthesis_markdown,
       modelUsed: `${report.results.length} parallel sub-agents`,
@@ -1400,6 +1533,7 @@ export function App() {
               ...s,
               title: s.messages.length === 0 ? `Sub-Agents: ${report.goal.slice(0, 34)}` : s.title,
               messages: [...s.messages, msg],
+              activeHeadId: synthId,
               updatedAt: "Just now",
             }
           : s
@@ -1594,6 +1728,19 @@ export function App() {
                 skills={skills}
               />
 
+              <div className="home-temporary-row">
+                <button
+                  type="button"
+                  className={`ghost-btn temporary-toggle ${activeSession.temporary ? "active" : ""}`}
+                  aria-pressed={Boolean(activeSession.temporary)}
+                  onClick={handleToggleTemporary}
+                  title="Temporary (No-Memory) chat: skip workspace rules & memory and don't save this chat"
+                  data-testid="home-temporary-chat-toggle"
+                >
+                  {activeSession.temporary ? "Temporary · No memory ✓" : "Temporary chat"}
+                </button>
+              </div>
+
               {/* Recent Artifacts strip directly below composer bar */}
               <div className="recent-artifacts-strip" data-testid="recent-artifacts">
                 <div className="recent-artifacts-header">
@@ -1637,6 +1784,25 @@ export function App() {
                   <span>{activeSession.title}</span>
                   {activeSession.branchName !== "main" && (
                     <span className="chat-branch-pill">{activeSession.branchName}</span>
+                  )}
+                  {(branchView?.branch_count ?? 0) > 1 && (
+                    <span
+                      className="active-branch-indicator"
+                      data-testid="active-branch-indicator"
+                      title="This conversation has multiple branches; only the active branch's ancestor path is sent to the model"
+                    >
+                      ⎇ ${branchView?.branch_count} branches · active path ${activeMessages.length} msg
+                      ${activeMessages.length === 1 ? "" : "s"}
+                    </span>
+                  )}
+                  {activeSession.temporary && (
+                    <span
+                      className="temporary-chat-pill"
+                      data-testid="temporary-chat-pill"
+                      title="Temporary chat: workspace rules & memory are not used and this chat is not saved"
+                    >
+                      Temporary · No memory
+                    </span>
                   )}
                   {(() => {
                     const scopedProject = projects.find(
@@ -1682,6 +1848,16 @@ export function App() {
                     data-testid="fork-chat-btn"
                   >
                     Fork
+                  </button>
+                  <button
+                    type="button"
+                    className={`ghost-btn temporary-toggle ${activeSession.temporary ? "active" : ""}`}
+                    aria-pressed={Boolean(activeSession.temporary)}
+                    onClick={handleToggleTemporary}
+                    title="Temporary (No-Memory) chat: skip workspace rules & memory and don't save this chat"
+                    data-testid="temporary-chat-toggle"
+                  >
+                    {activeSession.temporary ? "Temporary ✓" : "Temporary"}
                   </button>
                   <button
                     type="button"
@@ -1731,11 +1907,64 @@ export function App() {
 
               <div className="messages-scroll" data-testid="messages-list">
                 <div className="messages-inner">
-                  {activeSession.messages.map((msg) => (
+                  {activeMessages.map((msg) => {
+                    const siblingFork = branchView?.forks.find((f) =>
+                      f.siblings.some((sib) => sib.node_id === msg.id)
+                    );
+                    const pendingFork =
+                      branchView?.active_head === msg.id
+                        ? branchView.forks.find((f) => f.fork_point === msg.id)
+                        : undefined;
+                    const renderSwitcher = (
+                      fork: NonNullable<typeof siblingFork>,
+                      pending: boolean
+                    ) => {
+                      const activeIdx = fork.siblings.findIndex((sib) => sib.is_active);
+                      const count = fork.siblings.length;
+                      const go = (delta: number) => {
+                        const base = activeIdx === -1 ? (delta > 0 ? -1 : count) : activeIdx;
+                        const next = (base + delta + count) % count;
+                        void runBranchAction("switch", fork.siblings[next].node_id);
+                      };
+                      return (
+                        <div
+                          className="branch-switcher"
+                          data-testid="branch-switcher"
+                          data-fork-point={fork.fork_point ?? "root"}
+                          title="Switch between sibling branches at this fork"
+                        >
+                          <button
+                            type="button"
+                            className="branch-switcher-btn"
+                            aria-label="Previous sibling branch"
+                            data-testid="branch-prev-btn"
+                            disabled={isStreaming}
+                            onClick={() => go(-1)}
+                          >
+                            ‹
+                          </button>
+                          <span className="branch-switcher-label" data-testid="branch-switcher-label">
+                            {pending || activeIdx === -1 ? "–" : activeIdx + 1} / {count}
+                          </span>
+                          <button
+                            type="button"
+                            className="branch-switcher-btn"
+                            aria-label="Next sibling branch"
+                            data-testid="branch-next-btn"
+                            disabled={isStreaming}
+                            onClick={() => go(1)}
+                          >
+                            ›
+                          </button>
+                        </div>
+                      );
+                    };
+                    return (
+                    <React.Fragment key={msg.id}>
                     <article
-                      key={msg.id}
-                      className={`message-row ${msg.role}`}
-                      data-testid={`message-${msg.role}`}
+                      className={"message-row " + msg.role}
+                      data-testid={"message-" + msg.role}
+                      data-node-id={msg.id}
                     >
                       <div className="message-bubble">
                         <div className="message-meta">
@@ -1858,9 +2087,32 @@ export function App() {
                             Open Artifact: {msg.artifactTitle}
                           </button>
                         )}
+                        {!msg.streaming && (
+                          <div className="message-actions">
+                            <button
+                              type="button"
+                              className="message-fork-btn"
+                              data-testid="message-fork-btn"
+                              disabled={isStreaming}
+                              title="Fork a new branch from this message (earlier context is kept, later replies stay on the other branch)"
+                              onClick={() => void runBranchAction("fork", msg.id)}
+                            >
+                              ⑂ Fork
+                            </button>
+                            {siblingFork && renderSwitcher(siblingFork, false)}
+                          </div>
+                        )}
                       </div>
                     </article>
-                  ))}
+                    {pendingFork && (
+                      <div className="branch-pending-row" data-testid="branch-pending-row">
+                        <span>New branch from here — send a message, or switch back:</span>
+                        {renderSwitcher(pendingFork, true)}
+                      </div>
+                    )}
+                    </React.Fragment>
+                    );
+                  })}
                   <div ref={messagesEndRef} />
                 </div>
               </div>

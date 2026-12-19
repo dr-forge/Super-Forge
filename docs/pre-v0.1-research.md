@@ -167,3 +167,23 @@
    - One of the most widely adopted Claude Code workflows in 2026 is defining reusable Personal and Project-scoped Custom Slash Commands / Skills with `$ARGUMENTS` placeholder expansion so teams invoke repeatable code reviews, security audits, and test workflows with a single `/command`.
    - Source: [Collabnix — Claude Code Memory: How to Use CLAUDE.md, Custom Slash Commands and Skills](https://collabnix.com/claude-code-memory-how-to-use-claude-md-custom-slash-commands-and-skills/)
    - **Super Forge action**: Shipped **Custom Skills & Slash Commands** end-to-end across `sf-core::skills` (`SkillRegistry`, `normalize_skill_command`, `expand_skill_template`), `sf-mock-server` (`GET/POST /api/skills`, `DELETE /api/skills/{id}`, `POST /api/skills/expand`), Tauri IPC (`list_default_skills`, `expand_skill_command`), `SkillsView`, and inline `/` composer autocomplete with `$ARGUMENTS` expansion and per-message `Skill /command` telemetry badges.
+
+---
+
+## 11. Hourly Pass Research Updates — Dec 18, 2026 (10:00 PM PST)
+
+1. **Clean Conversation Branching Without Inactive-Branch Context Leakage**
+   - Users love forking a chat from any message to compare approaches, but hate when inactive sibling branches leak into context or ancestor history is dropped. On Dec 16, 2026, a bug report documented that on GPT-6.3 Astra and Work models, "Edited prompts, regenerated responses, and abandoned downstream messages appear to remain accessible", with the model reporting an abandoned exchange such as A → B → A, while regular Chat models saw the active branch only. A follow-up on page 2 of "Context Loss after Branching" (reproduced Dec 17–18, 2026) reported that after Retry the model lost access to an earlier identifier in project conversations.
+   - Sources:
+     - [OpenAI Developer Community — GPT-6.3 Astra and Work models still keep inactive branches in context after Edit/Regenerate](https://community.openai.com/t/gpt-6-3-astra-and-work-models-still-keep-inactive-branches-in-context-after-edit-regenerate/1433159)
+     - [OpenAI Developer Community — Context Loss after Branching (page 2)](https://community.openai.com/t/context-loss-after-branching/1422972?page=2)
+   - **Super Forge action**: Shipped **Interactive Conversation Branching & Fork Switcher** end-to-end: `sf-core::session` gained `fork_at`, `sibling_branches_at` (1-based index/count, active flag, latest leaf per sibling), `switch_to_branch`, `active_context_path`, and `branch_view`; `sf-mock-server` exposes `POST /api/sessions/branches/resolve`; Tauri IPC exposes `resolve_conversation_branch`; the desktop UI adds a per-message **⑂ Fork** action, an inline `‹ i / N ›` sibling switcher at fork points, and a subtle header indicator when multiple branches exist. Only the active branch's strict ancestor path is rendered and sent to the model.
+
+2. **Inspectable, Exportable Local Memory & Temporary Chat Control**
+   - Fulcra Dynamics (updated December 2026) compared ChatGPT, Claude, Gemini, and Copilot memory: "All four keep that memory on their own servers, and none lets you download it as a file." All offer saved memories, and Claude (incognito chats) and Gemini (Temporary Chats) skip memory for temporary conversations.
+   - Source: [Fulcra Dynamics (Dec 2026) — ChatGPT vs Claude vs Gemini Memory: Compared](https://fulcradynamics.com/guides/chatgpt-vs-claude-vs-gemini-memory)
+   - **Super Forge action**: Upgraded Settings → **Rules & Memory** with one-click **Export Markdown** and **Export JSON** downloads of `SUPERFORGE.md` stored locally, and added a **Temporary (No-Memory) Chat** toggle (home screen and active chat header) that skips workspace rules & memory injection and never saves the temporary chat to `localStorage`, while preserving the Claude Desktop ergonomic layout, bottom-left gear Settings icon, dark/light visual design, and 16-bit Silkscreen header.
+
+3. **Bugfix: Multi-Turn Conversation Context Was Never Sent to the Model**
+   - Audit finding: `streamChatCompletion` in `apps/desktop/src/lib/api.ts` built each `/v1/chat/completions` request from only the latest user prompt (plus mode system directives), so every follow-up turn lost all ancestor history.
+   - **Super Forge action**: Each request now carries the workspace rules & memory (unless Temporary chat) followed by the active branch's ancestor-only message path, verified by the Playwright regression test "Multi-turn context regression: follow-up prompts send prior turns of the active branch".

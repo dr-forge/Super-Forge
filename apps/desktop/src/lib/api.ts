@@ -1,3 +1,6 @@
+import type { BranchAction, BranchView } from "./branches";
+import type { ChatMessageItem } from "../types/domain";
+
 import {
   ArtifactDiff,
   CatalogSlot,
@@ -215,7 +218,8 @@ export async function streamChatCompletion(
   persistentMode = false,
   maxTokens?: number,
   signal?: AbortSignal,
-  planMode = false
+  planMode = false,
+  priorContext: { role: string; content: string }[] = []
 ): Promise<{
   content: string;
   model: string;
@@ -240,7 +244,7 @@ export async function streamChatCompletion(
         "You are in Persistent Mode for this session. Keep working across stages without stopping at a first partial pass: verify your results, close open loops, and continue until the user's stop condition is satisfied.",
     });
   }
-  messages.push({ role: "user", content: prompt });
+  messages.push(...priorContext, { role: "user", content: prompt });
 
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
     method: "POST",
@@ -531,4 +535,32 @@ export async function expandSkillInput(input: string): Promise<SkillExpansion | 
   } catch {
     return null;
   }
+}
+
+/** Resolves branch inspection / fork / sibling switch through sf-core::session on the mock server. */
+export async function resolveConversationBranch(
+  messages: ChatMessageItem[],
+  activeHead: string | null,
+  action: BranchAction = "inspect",
+  nodeId?: string
+): Promise<BranchView> {
+  const res = await fetch(MOCK_BASE + "/api/sessions/branches/resolve", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      action,
+      node_id: nodeId ?? null,
+      active_head: activeHead,
+      nodes: messages.map((m, i) => ({
+        id: m.id,
+        parent_id: m.parentId ?? null,
+        role: m.role,
+        content: m.content,
+        model_used: m.modelUsed ?? null,
+        created_at_ms: m.createdAtMs ?? i,
+      })),
+    }),
+  });
+  if (!res.ok) throw new Error("Branch resolve failed: " + res.status);
+  return res.json();
 }
