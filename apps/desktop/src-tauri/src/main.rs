@@ -6,9 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use sf_core::{
     effective_max_output_tokens, evaluate_routine_prompt_safety,
-    plan_checkpoint_rewind as core_plan_checkpoint_rewind, CapabilityGate, FeatureKind,
-    GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting, RestoreScope,
-    RewindReport, RoutineRegistry, RoutineSafetyPolicy, ScheduledRoutine,
+    parse_plan_markdown as core_parse_plan_markdown,
+    plan_checkpoint_rewind as core_plan_checkpoint_rewind, CapabilityGate, ExecutionPlan,
+    FeatureKind, GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting,
+    RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy, ScheduledRoutine,
 };
 use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
 use sf_dictation::pass_a_deterministic;
@@ -97,6 +98,11 @@ fn plan_checkpoint_rewind(
     )
 }
 
+#[tauri::command]
+fn parse_execution_plan(markdown: String, fallback_title: Option<String>) -> ExecutionPlan {
+    core_parse_plan_markdown(&markdown, fallback_title.as_deref().unwrap_or("Implementation Plan"))
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -109,7 +115,8 @@ fn main() {
             check_routine_safety,
             resolve_reasoning_effort,
             resolve_token_budget,
-            plan_checkpoint_rewind
+            plan_checkpoint_rewind,
+            parse_execution_plan
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

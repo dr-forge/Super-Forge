@@ -18,6 +18,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/checkpoint", description: "Save a manual rewind checkpoint at the current turn" },
   { command: "/rewind", description: "Open the Rewind timeline to restore any earlier checkpoint" },
   { command: "/compact", description: "Summarize the current thread to free context window space" },
+  { command: "/plan", description: "Toggle Read-Only Plan Mode (plan first, approve before executing)" },
   { command: "/persistent", description: "Toggle Persistent Mode (2x max output tokens)" },
   { command: "/scheduled", description: "Open local Scheduled Routines" },
   { command: "/settings", description: "Open Settings" },
@@ -45,6 +46,8 @@ interface ComposerProps {
   onChangeReasoningEffort: (effort: ReasoningEffortSetting) => void;
   persistentMode: boolean;
   onTogglePersistentMode: () => void;
+  planMode: boolean;
+  onTogglePlanMode: () => void;
   projects: ProjectItem[];
   activeProjectId: string;
   onChangeProject: (projectId: string) => void;
@@ -72,6 +75,8 @@ export function Composer({
   onChangeReasoningEffort,
   persistentMode,
   onTogglePersistentMode,
+  planMode,
+  onTogglePlanMode,
   projects,
   activeProjectId,
   onChangeProject,
@@ -141,7 +146,7 @@ export function Composer({
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          placeholder="How can I help you today?"
+          placeholder={planMode ? "Describe what to plan (read-only — no edits or shell execution)…" : "How can I help you today?"}
           aria-label="Prompt input"
           data-testid="prompt-input"
         />
@@ -342,6 +347,18 @@ export function Composer({
               <polyline points="6 9 12 15 18 9" />
             </svg>
           </div>
+
+          <button
+            type="button"
+            className={`below-toggle-btn ${planMode ? "active plan-active" : ""}`}
+            onClick={onTogglePlanMode}
+            aria-pressed={planMode}
+            title="Read-Only Plan Mode: design a structured step-by-step plan before editing or running commands"
+            data-testid="plan-mode-toggle"
+          >
+            <span>Plan</span>
+            {planMode && <span className="below-toggle-hint">RO</span>}
+          </button>
 
           <button
             type="button"

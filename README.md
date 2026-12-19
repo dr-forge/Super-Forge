@@ -26,6 +26,7 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] Local runtime adapters (`LocalRuntimeManager` for Ollama & `llama.cpp`) and SSE streaming chat with `AbortController` cancel & EOF flush
 - [x] Local **Scheduled Routines** engine (inspired by Claude Routines & Codex Automations) with Decision Model safety review, run history, and Artifact Canvas report generation
 - [x] End-to-end **4-Level Reasoning Effort Control** (`Auto`, `Low`, `Medium`, `High`, `Extra High`) with `DecisionEngine` complexity routing, `/v1/chat/completions` & `/api/decision/route` support, Tauri command bridge, and per-reply effort telemetry
+- [x] End-to-end **Read-Only Plan Mode & Interactive Plan-to-Execute Workflow** (inline `Plan` footer toggle, `/plan` slash command, Auto->High effort floor, structured `ExecutionPlan` parser in `sf-core`, interactive checklist Plan Card with Scope & Guardrails, Artifact export, and one-click **Approve & Execute Plan**) + keyboard-first full-history **Command Palette** (`Ctrl/Cmd+K`, `↑/↓/Enter/Esc`, message-body search)
 - [x] End-to-end **Interactive Checkpoint & Rewind Timeline** (auto-checkpoints before every prompt + manual checkpoints, selectable restore scope `Conversation + Artifact` vs `Conversation only`, transparent external-scope disclosure, and clean later-checkpoint pruning) across `sf-core`, `sf-mock-server`, `src-tauri`, and the desktop `RewindDrawer`
 - [x] Live **Context Window Budget Meter** (`{tokens} tok · {pct}% ctx`) + `/compact` mid-task thread summarization & session-scoped project sync preserving reasoning effort and persistent mode
 - [x] End-to-end **Codex-style Persistent Mode** (`∞ Persistent` inline footer toggle + `/persistent` slash command) across `sf-core`, `sf-decision`, `sf-mock-server`, `src-tauri`, and desktop UI — strictly doubling `max_tokens` (2x) across all effort tiers with multi-stage continuation directives and reply telemetry
@@ -33,8 +34,8 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] Native Linux Tauri v2 release desktop binary (`apps/desktop/src-tauri/target/release/super-forge-desktop`) with embedded frontend & Silkscreen font assets + release workspace binary (`target/release/sf-mock-server`)
 - [x] Pre-v0.1 closed-source harness research (`docs/pre-v0.1-research.md`)
 - [x] GitHub Actions CI workflow (`.github/workflows/ci.yml`)
-- [x] Automated Rust test suite: **50 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [x] Headless Playwright E2E UI test suite: **9 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] Automated Rust test suite: **55 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **11 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 

@@ -108,6 +108,23 @@ export interface ProjectItem {
   description: string;
 }
 
+export type PlanStatus = "draft" | "approved" | "executed";
+
+export interface PlanStep {
+  id: string;
+  title: string;
+  completed: boolean;
+}
+
+export interface ExecutionPlan {
+  title: string;
+  summary: string;
+  steps: PlanStep[];
+  risks: string[];
+  read_only: boolean;
+  status: PlanStatus;
+}
+
 export interface ChatMessageItem {
   id: string;
   role: "user" | "assistant";
@@ -117,6 +134,8 @@ export interface ChatMessageItem {
   reasoningEffort?: ReasoningEffort;
   reasoningEffortAuto?: boolean;
   persistentMode?: boolean;
+  planMode?: boolean;
+  plan?: ExecutionPlan;
   maxTokensBudget?: number;
   artifactCode?: string;
   artifactTitle?: string;

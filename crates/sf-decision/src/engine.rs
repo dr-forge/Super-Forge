@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 use sf_core::{
     effective_max_output_tokens, ReasoningEffort, ReasoningEffortSetting, SlotKind,
-    PERSISTENT_MODE_SYSTEM_DIRECTIVE,
+    PERSISTENT_MODE_SYSTEM_DIRECTIVE, PLAN_MODE_SYSTEM_DIRECTIVE,
 };
 use sf_models::Recommendation;
 use thiserror::Error;
@@ -18,6 +18,28 @@ pub enum DecisionError {
 
 fn default_route_effort() -> ReasoningEffort {
     ReasoningEffort::Medium
+}
+
+/// Returns true if `term` appears in `haystack` on ASCII word boundaries
+/// (so short keywords like "hi", "ping", or "fix" never false-match inside
+/// unrelated words like "which", "shipping", or "prefix").
+fn contains_keyword_boundary(haystack: &str, term: &str) -> bool {
+    if term.is_empty() {
+        return false;
+    }
+    let bytes = haystack.as_bytes();
+    let mut start = 0;
+    while let Some(rel) = haystack[start..].find(term) {
+        let idx = start + rel;
+        let end = idx + term.len();
+        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
+        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if before_ok && after_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
 }
 
 /// Deterministic complexity heuristic used when Auto-Delegate selects reasoning effort.
@@ -38,7 +60,11 @@ pub fn infer_reasoning_effort(prompt: &str) -> ReasoningEffort {
         "end-to-end",
         "redesign",
     ];
-    if trimmed.len() >= 280 || EXTRA_HIGH_TERMS.iter().any(|t| lower.contains(t)) {
+    if trimmed.len() >= 280
+        || EXTRA_HIGH_TERMS
+            .iter()
+            .any(|t| contains_keyword_boundary(&lower, t))
+    {
         return ReasoningEffort::ExtraHigh;
     }
 
@@ -56,7 +82,11 @@ pub fn infer_reasoning_effort(prompt: &str) -> ReasoningEffort {
         "fix",
         "test",
     ];
-    if trimmed.len() >= 120 || HIGH_TERMS.iter().any(|t| lower.contains(t)) {
+    if trimmed.len() >= 120
+        || HIGH_TERMS
+            .iter()
+            .any(|t| contains_keyword_boundary(&lower, t))
+    {
         return ReasoningEffort::High;
     }
 
@@ -71,11 +101,37 @@ pub fn infer_reasoning_effort(prompt: &str) -> ReasoningEffort {
         "rename",
         "ping",
     ];
-    if trimmed.len() <= 60 && LOW_TERMS.iter().any(|t| lower.contains(t)) {
+    if trimmed.len() <= 60
+        && LOW_TERMS
+            .iter()
+            .any(|t| contains_keyword_boundary(&lower, t))
+    {
         return ReasoningEffort::Low;
     }
 
     ReasoningEffort::Medium
+}
+
+/// Resolves reasoning effort with Plan Mode awareness: explicit user overrides
+/// are always respected, while Auto in Read-Only Plan Mode floors at High so
+/// architectural planning receives thorough reasoning.
+pub fn resolve_plan_mode_effort(
+    prompt: &str,
+    setting: ReasoningEffortSetting,
+    plan_mode: bool,
+) -> ReasoningEffort {
+    if let Some(explicit) = setting.explicit() {
+        return explicit;
+    }
+    let inferred = infer_reasoning_effort(prompt);
+    if plan_mode {
+        match inferred {
+            ReasoningEffort::Low | ReasoningEffort::Medium => ReasoningEffort::High,
+            ReasoningEffort::High | ReasoningEffort::ExtraHigh => inferred,
+        }
+    } else {
+        inferred
+    }
 }
 
 /// Resolves an explicit effort override or falls back to complexity-based Auto inference.
@@ -109,6 +165,28 @@ pub fn prepare_completion_request(
         if !already_present {
             req.messages
                 .insert(0, ChatMessage::system(PERSISTENT_MODE_SYSTEM_DIRECTIVE));
+        }
+    }
+    req
+}
+
+/// Applies reasoning effort, Persistent Mode, and optional Read-Only Plan Mode directive.
+pub fn prepare_completion_request_with_plan(
+    req: CompletionRequest,
+    effort: ReasoningEffort,
+    persistent_mode: bool,
+    plan_mode: bool,
+) -> CompletionRequest {
+    let mut req = prepare_completion_request(req, effort, persistent_mode);
+    req.plan_mode = plan_mode;
+    if plan_mode {
+        let already_present = req
+            .messages
+            .iter()
+            .any(|m| m.role == "system" && m.content.contains("Read-Only Plan Mode"));
+        if !already_present {
+            req.messages
+                .insert(0, ChatMessage::system(PLAN_MODE_SYSTEM_DIRECTIVE));
         }
     }
     req
@@ -211,6 +289,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 max_tokens: Some(160),
                 reasoning_effort: Some(ReasoningEffort::Low),
                 persistent_mode: false,
+                plan_mode: false,
             })
             .await?;
 
@@ -270,6 +349,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 max_tokens: Some(120),
                 reasoning_effort: Some(ReasoningEffort::Low),
                 persistent_mode: false,
+                plan_mode: false,
             })
             .await?;
 
@@ -302,6 +382,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 max_tokens: Some(160),
                 reasoning_effort: Some(ReasoningEffort::Low),
                 persistent_mode: false,
+                plan_mode: false,
             })
             .await?;
 
@@ -342,6 +423,7 @@ impl<P: ModelProvider> DecisionEngine<P> {
                 max_tokens: Some(128),
                 reasoning_effort: Some(ReasoningEffort::Low),
                 persistent_mode: false,
+                plan_mode: false,
             })
             .await?;
 
@@ -625,6 +707,7 @@ mod tests {
             max_tokens: None,
             reasoning_effort: None,
             persistent_mode: false,
+            plan_mode: false,
         };
 
         let standard = prepare_completion_request(base_req.clone(), ReasoningEffort::High, false);
@@ -699,5 +782,68 @@ mod tests {
             assert_eq!(review.verdict, CommandVerdict::Deny, "command: {}", cmd);
             assert_eq!(review.reviewed_by, "deterministic_rule");
         }
+    }
+
+    #[test]
+    fn infer_reasoning_effort_avoids_substring_false_positives() {
+        assert_eq!(
+            infer_reasoning_effort("Which model should handle Rust?"),
+            ReasoningEffort::Medium
+        );
+        assert_eq!(
+            infer_reasoning_effort("Shipping a release build"),
+            ReasoningEffort::Medium
+        );
+        assert_eq!(
+            infer_reasoning_effort("This white screen appears"),
+            ReasoningEffort::Medium
+        );
+        assert_eq!(
+            infer_reasoning_effort("Add a prefix to each key"),
+            ReasoningEffort::Medium
+        );
+        assert_eq!(infer_reasoning_effort("hi!"), ReasoningEffort::Low);
+        assert_eq!(infer_reasoning_effort("ping"), ReasoningEffort::Low);
+        assert_eq!(
+            infer_reasoning_effort("fix the login bug"),
+            ReasoningEffort::High
+        );
+        assert_eq!(
+            infer_reasoning_effort("find the root cause"),
+            ReasoningEffort::ExtraHigh
+        );
+    }
+
+    #[test]
+    fn plan_mode_floors_auto_effort_at_high_and_injects_readonly_directive() {
+        assert_eq!(
+            resolve_plan_mode_effort("Add a new sidebar icon", ReasoningEffortSetting::Auto, true),
+            ReasoningEffort::High
+        );
+        assert_eq!(
+            resolve_plan_mode_effort("Full architecture redesign", ReasoningEffortSetting::Auto, true),
+            ReasoningEffort::ExtraHigh
+        );
+        assert_eq!(
+            resolve_plan_mode_effort("Add a new sidebar icon", ReasoningEffortSetting::Low, true),
+            ReasoningEffort::Low
+        );
+
+        let req = prepare_completion_request_with_plan(
+            CompletionRequest {
+                model: "qwen2.5-coder-7b-q4".into(),
+                messages: vec![ChatMessage::user("Plan the migration")],
+                temperature: None,
+                max_tokens: None,
+                reasoning_effort: None,
+                persistent_mode: false,
+                plan_mode: false,
+            },
+            ReasoningEffort::High,
+            false,
+            true,
+        );
+        assert!(req.plan_mode);
+        assert!(req.messages[0].content.contains("Read-Only Plan Mode"));
     }
 }

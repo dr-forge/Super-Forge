@@ -1,10 +1,15 @@
 pub mod gating;
+pub mod plan;
 pub mod routines;
 pub mod rules;
 pub mod session;
 pub mod slots;
 
 pub use gating::{CapabilityGate, FeatureKind, GatingDecision, SlotKind};
+pub use plan::{
+    format_plan_execution_prompt, parse_plan_markdown, ExecutionPlan, PlanStatus, PlanStep,
+    PLAN_MODE_SYSTEM_DIRECTIVE,
+};
 pub use routines::{
     evaluate_routine_prompt_safety, RoutineArtifact, RoutineCadence, RoutineError,
     RoutineRegistry, RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, ScheduledRoutine,

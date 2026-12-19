@@ -179,6 +179,7 @@ pub async fn pass_b_llm_polish(
         max_tokens: Some(256),
         reasoning_effort: None,
         persistent_mode: false,
+        plan_mode: false,
     };
 
     let Ok(resp) = provider.complete(req).await else {
