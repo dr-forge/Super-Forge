@@ -1054,3 +1054,56 @@ export interface GitWorkflowSnapshot {
   commit_draft: GitCommitDraft;
   pr_draft: GitPrDraft;
 }
+
+// ---------------------------------------------------------------------------
+// Live Multimodal Mode (/live)
+// ---------------------------------------------------------------------------
+
+export type LiveSessionState = "idle" | "active" | "paused" | "ended";
+
+export type LiveChannel = "audio_mic" | "video_camera" | "screen_share" | "image_frame";
+
+export interface LiveChannelConfig {
+  audio_mic: boolean;
+  video_camera: boolean;
+  screen_share: boolean;
+  local_only: boolean;
+}
+
+export type LiveInputKind =
+  | "audio_utterance"
+  | "screen_snapshot"
+  | "camera_frame"
+  | "image_upload";
+
+export interface LiveTurn {
+  id: string;
+  timestamp_ms: number;
+  kind: LiveInputKind;
+  label: string;
+  summary: string;
+  assistant_reply: string;
+  latency_ms: number;
+  privacy_note: string;
+}
+
+export interface LiveSession {
+  id: string;
+  model_id: string;
+  state: LiveSessionState;
+  channels: LiveChannelConfig;
+  turns: LiveTurn[];
+  started_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface LiveSessionSummary {
+  session_id: string;
+  model_id: string;
+  state: LiveSessionState;
+  turn_count: number;
+  avg_latency_ms: number;
+  local_only: boolean;
+  title: string;
+  markdown: string;
+}

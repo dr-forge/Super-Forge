@@ -26,6 +26,8 @@ use sf_core::{
     TranscriptSearchRequest, TranscriptSearchResult,
     MemoryContextBlock, MemoryEntry, MemoryExport, MemoryStore, DEFAULT_CONTEXT_MAX_CHARS,
     run_cross_model_review as core_run_cross_model_review, CrossModelReviewReport, CrossModelReviewRequest,
+    LiveChannel, LiveChannelConfig, LiveInputKind, LiveMultimodalStore, LiveSession,
+    LiveSessionState, LiveSessionSummary, LiveTurn,
 };
 use sf_decision::{
     assess_command_safety, resolve_reasoning_effort as decide_reasoning_effort,
@@ -794,6 +796,7 @@ fn main() {
         .manage(Mutex::new(default_mcp_plugins()))
         .manage(Mutex::new(RagStore::with_defaults()))
         .manage(WorkspaceIndex::with_defaults())
+        .manage(Mutex::new(LiveMultimodalStore::new()))
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
             get_model_catalog,
@@ -860,7 +863,12 @@ fn main() {
             git_workflow_snapshot,
             git_file_diff,
             git_draft_commit,
-            git_draft_pr
+            git_draft_pr,
+            live_list_sessions,
+            live_create_session,
+            live_update_state,
+            live_submit_input,
+            live_session_summary
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");
@@ -885,4 +893,93 @@ fn git_draft_commit(path: Option<String>) -> sf_core::git_workflow::GitCommitDra
 #[tauri::command]
 fn git_draft_pr(path: Option<String>) -> sf_core::git_workflow::GitPrDraft {
     sf_core::git_workflow::draft_git_pr(path.as_deref())
+}
+
+// Live Multimodal Mode (/live)
+#[derive(serde::Serialize)]
+struct LiveTurnResponse {
+    session: LiveSession,
+    turn: LiveTurn,
+}
+
+fn live_now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+fn live_list_sessions(
+    store: tauri::State<'_, Mutex<LiveMultimodalStore>>,
+) -> Result<Vec<LiveSession>, String> {
+    let guard = store.lock().map_err(|_| "live store lock poisoned".to_string())?;
+    Ok(guard.list_sessions())
+}
+
+#[tauri::command]
+fn live_create_session(
+    model_id: String,
+    channels: Option<LiveChannelConfig>,
+    store: tauri::State<'_, Mutex<LiveMultimodalStore>>,
+) -> Result<LiveSession, String> {
+    let mut guard = store.lock().map_err(|_| "live store lock poisoned".to_string())?;
+    guard
+        .create_session(&model_id, channels, live_now_ms())
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn live_update_state(
+    id: String,
+    state: Option<LiveSessionState>,
+    toggle_channel: Option<LiveChannel>,
+    channel_enabled: Option<bool>,
+    mute_all: Option<bool>,
+    store: tauri::State<'_, Mutex<LiveMultimodalStore>>,
+) -> Result<LiveSession, String> {
+    let mut guard = store.lock().map_err(|_| "live store lock poisoned".to_string())?;
+    let now = live_now_ms();
+    if mute_all.unwrap_or(false) {
+        return guard.mute_all_kill_switch(&id, now).map_err(|e| e.to_string());
+    }
+    let mut latest: Option<LiveSession> = None;
+    if let Some(ch) = toggle_channel {
+        latest = Some(
+            guard
+                .toggle_channel(&id, ch, channel_enabled.unwrap_or(true), now)
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    if let Some(next) = state {
+        latest = Some(guard.set_state(&id, next, now).map_err(|e| e.to_string())?);
+    }
+    match latest {
+        Some(s) => Ok(s),
+        None => guard.get_session(&id).map_err(|e| e.to_string()),
+    }
+}
+
+#[tauri::command]
+fn live_submit_input(
+    id: String,
+    kind: LiveInputKind,
+    label: Option<String>,
+    prompt: String,
+    store: tauri::State<'_, Mutex<LiveMultimodalStore>>,
+) -> Result<LiveTurnResponse, String> {
+    let mut guard = store.lock().map_err(|_| "live store lock poisoned".to_string())?;
+    let (session, turn) = guard
+        .submit_input(&id, kind, label.as_deref(), &prompt, live_now_ms())
+        .map_err(|e| e.to_string())?;
+    Ok(LiveTurnResponse { session, turn })
+}
+
+#[tauri::command]
+fn live_session_summary(
+    id: String,
+    store: tauri::State<'_, Mutex<LiveMultimodalStore>>,
+) -> Result<LiveSessionSummary, String> {
+    let guard = store.lock().map_err(|_| "live store lock poisoned".to_string())?;
+    guard.export_session_summary(&id).map_err(|e| e.to_string())
 }

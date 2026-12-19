@@ -41,6 +41,8 @@ use sf_core::{
     RagExport, RagQueryRequest, RagQueryResult, RagStore,
     ResolveContextRequest, ResolvedContextBlock, WorkspaceFileSummary,
     WorkspaceIndex,
+    LiveChannel, LiveChannelConfig, LiveInputKind, LiveMultimodalError, LiveMultimodalStore,
+    LiveSession, LiveSessionState, LiveSessionSummary, LiveTurn,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
@@ -67,6 +69,7 @@ pub struct MockServerState {
     pub mcp_plugins: Arc<Mutex<Vec<McpPlugin>>>,
     pub rag_store: Arc<Mutex<RagStore>>,
     pub workspace_index: Arc<WorkspaceIndex>,
+    pub live_store: Arc<Mutex<LiveMultimodalStore>>,
 }
 
 impl Default for MockServerState {
@@ -92,6 +95,7 @@ impl Default for MockServerState {
             mcp_plugins: Arc::new(Mutex::new(default_mcp_plugins())),
             rag_store: Arc::new(Mutex::new(RagStore::with_defaults())),
             workspace_index: Arc::new(WorkspaceIndex::with_defaults()),
+            live_store: Arc::new(Mutex::new(LiveMultimodalStore::new())),
         }
     }
 }
@@ -178,6 +182,10 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/git/diff", get(api_git_diff))
         .route("/api/git/draft-commit", post(api_git_draft_commit))
         .route("/api/git/draft-pr", post(api_git_draft_pr))
+        .route("/api/live/sessions", get(api_live_list_sessions).post(api_live_create_session))
+        .route("/api/live/sessions/{id}/state", post(api_live_update_state))
+        .route("/api/live/sessions/{id}/input", post(api_live_submit_input))
+        .route("/api/live/sessions/{id}/summary", get(api_live_session_summary))
         .layer(cors)
         .with_state(state)
 }
@@ -3930,4 +3938,244 @@ async fn api_git_draft_commit(
 async fn api_git_draft_pr(body: Option<Json<GitPathBody>>) -> Json<sf_core::git_workflow::GitPrDraft> {
     let path = body.and_then(|Json(b)| b.path);
     Json(sf_core::git_workflow::draft_git_pr(path.as_deref()))
+}
+
+
+// ---------------------------------------------------------------------------
+// Live Multimodal Mode (/live)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct CreateLiveSessionReq {
+    model_id: String,
+    #[serde(default)]
+    channels: Option<LiveChannelConfig>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct UpdateLiveSessionStateReq {
+    #[serde(default)]
+    state: Option<LiveSessionState>,
+    #[serde(default)]
+    toggle_channel: Option<LiveChannel>,
+    #[serde(default)]
+    channel_enabled: Option<bool>,
+    #[serde(default)]
+    mute_all: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+struct SubmitLiveInputReq {
+    kind: LiveInputKind,
+    #[serde(default)]
+    label: Option<String>,
+    prompt: String,
+}
+
+#[derive(Debug, Serialize)]
+struct SubmitLiveInputResp {
+    session: LiveSession,
+    turn: LiveTurn,
+}
+
+fn live_error_response(err: LiveMultimodalError) -> Response {
+    let status = match &err {
+        LiveMultimodalError::SessionNotFound(_) => StatusCode::NOT_FOUND,
+        LiveMultimodalError::EmptyModelId
+        | LiveMultimodalError::EmptyInput
+        | LiveMultimodalError::SessionEnded(_)
+        | LiveMultimodalError::SessionPaused(_)
+        | LiveMultimodalError::ChannelDisabled(_) => StatusCode::BAD_REQUEST,
+    };
+    (status, Json(serde_json::json!({ "error": err.to_string() }))).into_response()
+}
+
+async fn api_live_list_sessions(State(state): State<MockServerState>) -> Json<Vec<LiveSession>> {
+    let store = state.live_store.lock().unwrap();
+    Json(store.list_sessions())
+}
+
+async fn api_live_create_session(
+    State(state): State<MockServerState>,
+    Json(req): Json<CreateLiveSessionReq>,
+) -> Response {
+    let mut store = state.live_store.lock().unwrap();
+    match store.create_session(&req.model_id, req.channels, now_epoch_ms()) {
+        Ok(session) => (StatusCode::CREATED, Json(session)).into_response(),
+        Err(err) => live_error_response(err),
+    }
+}
+
+async fn api_live_update_state(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateLiveSessionStateReq>,
+) -> Response {
+    let mut store = state.live_store.lock().unwrap();
+    let now = now_epoch_ms();
+    if req.mute_all.unwrap_or(false) {
+        return match store.mute_all_kill_switch(&id, now) {
+            Ok(session) => (StatusCode::OK, Json(session)).into_response(),
+            Err(err) => live_error_response(err),
+        };
+    }
+    let mut latest: Option<LiveSession> = None;
+    if let Some(channel) = req.toggle_channel {
+        let enabled = req.channel_enabled.unwrap_or(true);
+        match store.toggle_channel(&id, channel, enabled, now) {
+            Ok(session) => latest = Some(session),
+            Err(err) => return live_error_response(err),
+        }
+    }
+    if let Some(next_state) = req.state {
+        match store.set_state(&id, next_state, now) {
+            Ok(session) => latest = Some(session),
+            Err(err) => return live_error_response(err),
+        }
+    }
+    if let Some(session) = latest {
+        (StatusCode::OK, Json(session)).into_response()
+    } else {
+        match store.get_session(&id) {
+            Ok(session) => (StatusCode::OK, Json(session)).into_response(),
+            Err(err) => live_error_response(err),
+        }
+    }
+}
+
+async fn api_live_submit_input(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+    Json(req): Json<SubmitLiveInputReq>,
+) -> Response {
+    let mut store = state.live_store.lock().unwrap();
+    match store.submit_input(&id, req.kind, req.label.as_deref(), &req.prompt, now_epoch_ms()) {
+        Ok((session, turn)) => (StatusCode::OK, Json(SubmitLiveInputResp { session, turn })).into_response(),
+        Err(err) => live_error_response(err),
+    }
+}
+
+async fn api_live_session_summary(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+) -> Response {
+    let store = state.live_store.lock().unwrap();
+    match store.export_session_summary(&id) {
+        Ok(summary) => (StatusCode::OK, Json::<LiveSessionSummary>(summary)).into_response(),
+        Err(err) => live_error_response(err),
+    }
+}
+
+#[cfg(test)]
+mod live_multimodal_http_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn live_multimodal_full_http_lifecycle() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(MockServerState::default());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. Create session
+        let created: serde_json::Value = client
+            .post(format!("{base}/api/live/sessions"))
+            .json(&serde_json::json!({ "model_id": "qwen2.5-vl-7b-local" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let sid = created["id"].as_str().unwrap().to_string();
+        assert_eq!(created["state"], "active");
+        assert_eq!(created["channels"]["local_only"], true);
+
+        // 2. List sessions
+        let list: Vec<serde_json::Value> = client
+            .get(format!("{base}/api/live/sessions"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["id"], sid);
+
+        // 3. Toggle camera channel on
+        let toggled: serde_json::Value = client
+            .post(format!("{base}/api/live/sessions/{sid}/state"))
+            .json(&serde_json::json!({
+                "toggle_channel": "video_camera",
+                "channel_enabled": true
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(toggled["channels"]["video_camera"], true);
+
+        // 4. Submit screen snapshot & audio utterance
+        let resp1 = client
+            .post(format!("{base}/api/live/sessions/{sid}/input"))
+            .json(&serde_json::json!({
+                "kind": "screen_snapshot",
+                "label": "Terminal Pane",
+                "prompt": "Identify the failing rustc borrow error"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp1.status(), StatusCode::OK);
+        let body1: serde_json::Value = resp1.json().await.unwrap();
+        assert_eq!(body1["turn"]["kind"], "screen_snapshot");
+        assert!(body1["turn"]["latency_ms"].as_u64().unwrap() > 0);
+
+        // 5. Export summary
+        let summary: serde_json::Value = client
+            .get(format!("{base}/api/live/sessions/{sid}/summary"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(summary["turn_count"], 1);
+        assert!(summary["markdown"].as_str().unwrap().contains("Terminal Pane"));
+
+        // 6. Mute-all kill switch pauses and mutes all channels
+        let muted: serde_json::Value = client
+            .post(format!("{base}/api/live/sessions/{sid}/state"))
+            .json(&serde_json::json!({ "mute_all": true }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(muted["state"], "paused");
+        assert_eq!(muted["channels"]["audio_mic"], false);
+        assert_eq!(muted["channels"]["screen_share"], false);
+        assert_eq!(muted["channels"]["video_camera"], false);
+
+        // 7. Submitting while paused returns 400
+        let paused_resp = client
+            .post(format!("{base}/api/live/sessions/{sid}/input"))
+            .json(&serde_json::json!({
+                "kind": "image_upload",
+                "prompt": "Should fail while paused"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(paused_resp.status(), StatusCode::BAD_REQUEST);
+    }
 }

@@ -247,22 +247,41 @@ struct StatusEntry {
 fn unquote_path(p: &str) -> String {
     let p = p.trim();
     if p.len() >= 2 && p.starts_with('"') && p.ends_with('"') {
-        let inner = &p[1..p.len() - 1];
-        let mut out = String::new();
-        let mut chars = inner.chars();
-        while let Some(c) = chars.next() {
-            if c == '\\' {
-                match chars.next() {
-                    Some('n') => out.push('\n'),
-                    Some('t') => out.push('\t'),
-                    Some(other) => out.push(other),
-                    None => {}
+        let inner = p[1..p.len() - 1].as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(inner.len());
+        let mut i = 0;
+        while i < inner.len() {
+            if inner[i] == b'\\' && i + 1 < inner.len() {
+                let next = inner[i + 1];
+                if (b'0'..=b'7').contains(&next)
+                    && i + 3 < inner.len()
+                    && (b'0'..=b'7').contains(&inner[i + 2])
+                    && (b'0'..=b'7').contains(&inner[i + 3])
+                {
+                    let val = ((next - b'0') as u16) * 64
+                        + ((inner[i + 2] - b'0') as u16) * 8
+                        + ((inner[i + 3] - b'0') as u16);
+                    out.push((val & 0xff) as u8);
+                    i += 4;
+                    continue;
                 }
+                match next {
+                    b'n' => out.push(b'\n'),
+                    b'r' => out.push(b'\r'),
+                    b't' => out.push(b'\t'),
+                    b'a' => out.push(0x07),
+                    b'b' => out.push(0x08),
+                    b'f' => out.push(0x0c),
+                    b'v' => out.push(0x0b),
+                    other => out.push(other),
+                }
+                i += 2;
             } else {
-                out.push(c);
+                out.push(inner[i]);
+                i += 1;
             }
         }
-        out
+        String::from_utf8_lossy(&out).into_owned()
     } else {
         p.to_string()
     }
@@ -1598,5 +1617,25 @@ mod tests {
         assert_eq!(lines[1].old_line, Some(4));
         assert_eq!(lines[2].new_line, Some(4));
         assert_eq!(lines[3].new_line, Some(5));
+    }
+
+    #[test]
+    fn unquote_path_decodes_git_octal_utf8_escapes() {
+        // Git quotes non-ASCII UTF-8 filenames using 3-digit octal byte escapes by default.
+        assert_eq!(unquote_path(r#""docs/caf\303\251.md""#), "docs/café.md");
+        assert_eq!(
+            unquote_path(r#""notes/\346\227\245\346\234\254\350\252\236.txt""#),
+            "notes/日本語.txt"
+        );
+        assert_eq!(
+            unquote_path(r#""src/with \"quotes\" and \\slash.rs""#),
+            r#"src/with "quotes" and \slash.rs"#
+        );
+
+        let porcelain = "## main...origin/main\n M \"docs/caf\\303\\251.md\"\n?? \"notes/\\346\\227\\245\\346\\234\\254\\350\\252\\236.txt\"\n";
+        let (_branch, entries) = parse_status(porcelain);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].path, "docs/café.md");
+        assert_eq!(entries[1].path, "notes/日本語.txt");
     }
 }

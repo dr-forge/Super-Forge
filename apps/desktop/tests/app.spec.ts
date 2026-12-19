@@ -2507,4 +2507,121 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     const diff = await request.get("http://127.0.0.1:4177/api/git/diff?file=../etc/passwd");
     expect((await diff.json()).error).toContain("relative");
   });
+
+  test("Command Palette displays shortcut <kbd> badges and active execution mode footer badge", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("prompt-input")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    await expect(page.getByTestId("command-palette")).toBeVisible();
+
+    // Verify shortcut <kbd> badges are visible and searchable
+    await expect(page.getByTestId("palette-shortcut").first()).toBeVisible();
+    await expect(page.getByTestId("palette-footer")).toBeVisible();
+    await expect(page.getByTestId("palette-mode-badge")).toContainText(/Mode: (Auto-Delegate|Standard)/);
+
+    // Search by slash command shortcut "/live"
+    await page.getByTestId("palette-input").fill("/live");
+    await expect(page.getByTestId("palette-item-active")).toContainText("Live Multimodal Mode");
+    await expect(page.getByTestId("palette-item-active").getByTestId("palette-shortcut")).toHaveText("/live");
+    await page.keyboard.press("Escape");
+
+    // Toggle Plan Mode via /plan and confirm Command Palette footer reflects Plan Mode (Read-Only)
+    await page.getByTestId("prompt-input").fill("/plan");
+    await page.getByTestId("send-btn").click();
+    await page.keyboard.press("Control+k");
+    await expect(page.getByTestId("palette-mode-badge")).toHaveText("Mode: Plan Mode (Read-Only)");
+    await page.keyboard.press("Escape");
+  });
+
+  test("Live Multimodal Mode (/live): polite gating when Slot 4 is inactive navigates to Settings -> Model Setup", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Open Live Multimodal Mode via /live slash command while Slot 4 is inactive
+    await page.getByTestId("prompt-input").fill("/live");
+    await page.getByTestId("send-btn").click();
+
+    await expect(page.getByTestId("live-multimodal-drawer")).toBeVisible();
+    await expect(page.getByTestId("live-privacy-badge")).toContainText("Local-First");
+    await expect(page.getByTestId("live-gating-panel")).toBeVisible();
+    await expect(page.getByTestId("live-gating-panel")).toContainText("Slot 4");
+
+    // 1-click button navigates straight to Settings -> Model Setup with Multimodal slot selected
+    await page.getByTestId("live-gating-settings-btn").click();
+    await expect(page.getByTestId("live-multimodal-drawer")).toBeHidden();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await expect(page.getByTestId("rec-slot-select")).toHaveValue("multimodal");
+  });
+
+  test("Live Multimodal Mode (/live): active Slot 4 session lifecycle, channel toggles, multimodal turns, kill switch, and Canvas handoff", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Activate Slot 4 (Multimodal) via Settings -> Models
+    await page.getByTestId("prompt-input").fill("/live");
+    await page.getByTestId("send-btn").click();
+    await page.getByTestId("live-gating-settings-btn").click();
+    await expect(page.getByTestId("settings-modal")).toBeVisible();
+    await page.getByTestId("rec-slot-select").selectOption("multimodal");
+    const activateBtn = page
+      .getByTestId("recommendations-list")
+      .locator("button", { hasText: /Activate/i })
+      .first();
+    await expect(activateBtn).toBeVisible();
+    await activateBtn.click();
+    await expect(page.getByTestId("slot-card-multimodal")).not.toContainText("Inactive");
+    await page.getByTestId("close-settings-btn").click();
+
+    // Open Live Multimodal drawer via Command Palette
+    await page.keyboard.press("Control+k");
+    await page.getByTestId("palette-input").fill("/live");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("live-multimodal-drawer")).toBeVisible();
+    await expect(page.getByTestId("live-gating-panel")).toHaveCount(0);
+
+    // Start Live Session
+    await page.getByTestId("live-start-btn").click();
+    await expect(page.getByTestId("live-session-state")).toHaveText("ACTIVE");
+    await expect(page.getByTestId("live-privacy-badge")).toContainText("Local-First");
+
+    // Toggle Camera channel on
+    await expect(page.getByTestId("live-toggle-camera")).toContainText("OFF");
+    await page.getByTestId("live-toggle-camera").click();
+    await expect(page.getByTestId("live-toggle-camera")).toContainText("ON");
+    await expect(page.getByTestId("live-send-camera-btn")).toBeVisible();
+
+    // Submit Screen Snapshot turn
+    await page.getByTestId("live-label-input").fill("Cargo Build Pane");
+    await page.getByTestId("live-prompt-input").fill("Check why the borrow checker flagged line 42");
+    await page.getByTestId("live-send-screen-btn").click();
+    await expect(page.getByTestId("live-turn-card")).toHaveCount(1);
+    await expect(page.getByTestId("live-timeline")).toContainText("Cargo Build Pane");
+    await expect(page.getByTestId("live-timeline")).toContainText("ms");
+
+    // Submit Audio turn + Image Frame turn
+    await page.getByTestId("live-prompt-input").fill("Summarize the layout tweak");
+    await page.getByTestId("live-send-audio-btn").click();
+    await expect(page.getByTestId("live-turn-card")).toHaveCount(2);
+
+    await page.getByTestId("live-prompt-input").fill("Inspect gear icon alignment");
+    await page.getByTestId("live-send-image-btn").click();
+    await expect(page.getByTestId("live-turn-card")).toHaveCount(3);
+
+    // Mute All kill switch mutes all live channels and pauses session
+    await page.getByTestId("live-mute-all-btn").click();
+    await expect(page.getByTestId("live-session-state")).toHaveText("PAUSED");
+    await expect(page.getByTestId("live-toggle-mic")).toContainText("MUTED");
+    await expect(page.getByTestId("live-toggle-screen")).toContainText("OFF");
+    await expect(page.getByTestId("live-toggle-camera")).toContainText("OFF");
+
+    // 1-click Open in Artifact Canvas handoff
+    await page.getByTestId("live-handoff-canvas-btn").click();
+    await expect(page.getByTestId("live-multimodal-drawer")).toBeHidden();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await expect(page.getByTestId("artifact-canvas")).toContainText("Cargo Build Pane");
+  });
 });

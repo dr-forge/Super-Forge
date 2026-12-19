@@ -4,6 +4,7 @@ pub mod diff;
 pub mod gating;
 pub mod git_workflow;
 pub mod hooks;
+pub mod live_multimodal;
 pub mod rag;
 pub mod research;
 pub mod plan;
@@ -120,4 +121,9 @@ pub use git_workflow::{
     GitBranchInfo, GitChangedFile, GitCommitDraft, GitDiffHunk, GitDiffLine, GitDiffLineKind,
     GitFileDiff, GitPrDraft, GitPreflightFinding, GitPreflightSeverity, GitReadingOrder,
     GitWorkflowSnapshot, LARGE_FILE_WARN_BYTES, MAX_DIFF_LINES_PER_FILE,
+};
+
+pub use live_multimodal::{
+    LiveChannel, LiveChannelConfig, LiveInputKind, LiveMultimodalError, LiveMultimodalStore,
+    LiveSession, LiveSessionState, LiveSessionSummary, LiveTurn,
 };
