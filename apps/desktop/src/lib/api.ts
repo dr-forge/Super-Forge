@@ -26,6 +26,7 @@ import {
   SkillExpansion,
   SkillScope,
   WorkspaceRulesItem,
+  ModelComparisonReport,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -562,5 +563,31 @@ export async function resolveConversationBranch(
     }),
   });
   if (!res.ok) throw new Error("Branch resolve failed: " + res.status);
+  return res.json();
+}
+
+/** Runs a side-by-side comparison of the same prompt across 2-4 models. */
+export async function compareModels(input: {
+  prompt: string;
+  model_ids: string[];
+  reasoning_effort?: ReasoningEffort;
+  persistent_mode?: boolean;
+  plan_mode?: boolean;
+}): Promise<ModelComparisonReport> {
+  const res = await fetch(MOCK_BASE + "/api/compare", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    let message = "Compare failed: " + res.status;
+    try {
+      const body = await res.json();
+      if (body && typeof body.error === "string") message = body.error;
+    } catch {
+      // keep status message
+    }
+    throw new Error(message);
+  }
   return res.json();
 }

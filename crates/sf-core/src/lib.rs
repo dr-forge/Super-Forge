@@ -1,3 +1,4 @@
+pub mod compare;
 pub mod diff;
 pub mod gating;
 pub mod plan;
@@ -8,6 +9,12 @@ pub mod skills;
 pub mod slots;
 pub mod subagents;
 
+pub use compare::{
+    build_comparison_report, estimate_token_count, run_simulated_comparison,
+    simulate_comparison_candidate, validate_comparison_models, ComparisonError,
+    ComparisonSimOptions, ModelComparisonCandidate, ModelComparisonReport, COMPARISON_MAX_MODELS,
+    COMPARISON_MIN_MODELS,
+};
 pub use diff::{
     apply_hunk_decisions, compute_line_diff, ArtifactDiff, DiffHunk, DiffLine, DiffLineKind,
     HunkDecision,

@@ -10,7 +10,8 @@ use sf_core::{
     plan_checkpoint_rewind as core_plan_checkpoint_rewind, ArtifactDiff, CapabilityGate, ExecutionPlan, HunkDecision,
     FeatureKind, GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting,
     plan_subagent_tasks, session_from_nodes, BranchAction, BranchView, MessageNode, RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy,
-    ScheduledRoutine, SkillDefinition, SkillExpansion, SkillRegistry, SubAgentRole, SubAgentTask,
+    ScheduledRoutine, SkillDefinition, run_simulated_comparison, ComparisonSimOptions,
+    ModelComparisonReport, SkillExpansion, SkillRegistry, SubAgentRole, SubAgentTask,
 };
 use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
 use sf_dictation::pass_a_deterministic;
@@ -157,6 +158,22 @@ fn resolve_conversation_branch(
     Ok(session.branch_view())
 }
 
+/// Side-by-side multi-model comparison (2-4 unique models) with latency/token telemetry.
+#[tauri::command]
+fn compare_models(
+    prompt: String,
+    model_ids: Vec<String>,
+    reasoning_effort: Option<ReasoningEffort>,
+) -> Result<ModelComparisonReport, String> {
+    run_simulated_comparison(
+        &prompt,
+        &model_ids,
+        reasoning_effort.unwrap_or(ReasoningEffort::Medium),
+        ComparisonSimOptions::default(),
+    )
+    .map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -176,7 +193,8 @@ fn main() {
             plan_subagent_batch,
             list_default_skills,
             expand_skill_command,
-            resolve_conversation_branch
+            resolve_conversation_branch,
+            compare_models
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

@@ -846,4 +846,126 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("chat-list")).not.toContainText("TEMPORARYCHAT");
     await expect(page.locator("body")).not.toContainText("Private TEMPORARYCHAT question");
   });
+
+  test("Settings -> Rules & Memory shows live export size estimates on Export Markdown and Export JSON", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("settings-btn").click();
+    await page.getByTestId("settings-tab-rules").click();
+    const rulesText = await page.getByTestId("rules-textarea").inputValue();
+    const mdBytes = Buffer.byteLength(rulesText, "utf8");
+    const label = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
+    await expect(page.getByTestId("export-rules-md-btn")).toHaveText(`Export Markdown (${label(mdBytes)})`);
+
+    const jsonText = JSON.stringify(
+      { filename: "SUPERFORGE.md", content: rulesText, storage: "local", exported_at: new Date().toISOString() },
+      null,
+      2
+    );
+    const jsonBytes = Buffer.byteLength(jsonText, "utf8");
+    await expect(page.getByTestId("export-rules-json-btn")).toHaveText(`Export JSON (${label(jsonBytes)})`);
+    const lines = rulesText.trim() ? rulesText.replace(/\n$/, "").split("\n").length : 0;
+    const words = rulesText.trim() ? rulesText.trim().split(/\s+/).length : 0;
+    await expect(page.getByTestId("rules-export-stats")).toContainText(`${lines} lines`);
+    await expect(page.getByTestId("rules-export-stats")).toContainText(`${words} words`);
+
+    // Estimates update live as the rules change (including multibyte UTF-8 characters).
+    const edited = "Rule ✓\nSecond line";
+    await page.getByTestId("rules-textarea").fill(edited);
+    await expect(page.getByTestId("export-rules-md-btn")).toHaveText(
+      `Export Markdown (${label(Buffer.byteLength(edited, "utf8"))})`
+    );
+    await expect(page.getByTestId("rules-export-stats")).toContainText("2 lines");
+    await expect(page.getByTestId("rules-export-stats")).toContainText("4 words");
+  });
+
+  test("Multi-Model Compare runs side-by-side across models and Adopt into chat appends the response with telemetry", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("home-compare-btn").click();
+    const drawer = page.getByTestId("compare-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId("compare-model-chips").locator("button")).toHaveCount(3);
+    await page.getByTestId("compare-prompt-input").fill("Compare approaches to caching");
+    await page.getByTestId("run-compare-btn").click();
+
+    const cards = page.getByTestId("compare-grid").locator("article");
+    await expect(cards).toHaveCount(3);
+    await expect(page.getByTestId("compare-telemetry")).toHaveCount(3);
+    await expect(page.getByTestId("compare-telemetry").first()).toContainText(/\d+ ms/);
+    await expect(page.getByTestId("compare-telemetry").first()).toContainText(/~\d+ tok/);
+    await expect(page.getByTestId("compare-badge-fastest")).toHaveCount(1);
+
+    const adoptedCard = cards.nth(1);
+    const adoptedText = (await adoptedCard.getByTestId("compare-card-content").textContent())!.trim();
+    await adoptedCard.getByRole("button", { name: "Adopt into chat" }).click();
+    await expect(drawer).toHaveCount(0);
+
+    await expect(page.getByTestId("message-user")).toHaveCount(1);
+    await expect(page.getByTestId("message-user")).toContainText("Compare approaches to caching");
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1);
+    const assistant = page.getByTestId("message-assistant");
+    expect((await assistant.locator(".message-content").textContent())!.trim()).toBe(adoptedText);
+    await expect(assistant.getByTestId("message-telemetry-pill")).toContainText(/\d+ ms · ~\d+ tok/);
+    await expect(assistant).toContainText("Side-by-side compare");
+
+    // A follow-up turn keeps the adopted exchange in the active branch.
+    await page.getByTestId("prompt-input").fill("Follow up on adopted comparison");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(2, { timeout: 8000 });
+    await expect(page.getByTestId("message-user")).toHaveCount(2);
+  });
+
+  test("Per-turn telemetry pill shows latency and estimated tokens after streaming finishes", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("prompt-input").fill("Telemetry check prompt");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 8000 });
+    const pill = page.getByTestId("message-assistant").getByTestId("message-telemetry-pill");
+    await expect(pill).toBeVisible({ timeout: 8000 });
+    await expect(pill).toHaveText(/^\d+ ms · ~\d+ tok$/);
+  });
+
+  test("/compare slash command and Command Palette open the Multi-Model Compare drawer", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("prompt-input").fill("/compare Slash prompt for compare");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("compare-drawer")).toBeVisible();
+    await expect(page.getByTestId("compare-prompt-input")).toHaveValue("Slash prompt for compare");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("compare-drawer")).toHaveCount(0);
+    await page.keyboard.press("Control+k");
+    await page.getByText("Compare models side-by-side (/compare)").click();
+    await expect(page.getByTestId("compare-drawer")).toBeVisible();
+  });
+
+  test("Dictation cancel regression: Esc while cleanup is in flight never injects stale text", async ({ page }) => {
+    await page.goto("/");
+    await page.getByTestId("mic-btn").click();
+    await page.getByTestId("gating-open-settings-btn").click();
+    await page.getByTestId("recommendations-list").locator("button", { hasText: /Activate/i }).first().click();
+    await page.getByTestId("close-settings-btn").click();
+
+    let release: () => void = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    let cleanupRequested = false;
+    await page.route("**/api/dictation/cleanup", async (route) => {
+      cleanupRequested = true;
+      await gate;
+      await route.continue().catch(() => {});
+    });
+
+    await page.getByTestId("mic-btn").click();
+    await expect(page.getByTestId("dictation-hud")).toBeVisible();
+    await expect.poll(() => cleanupRequested, { timeout: 5000 }).toBe(true);
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("dictation-hud")).toHaveCount(0);
+    release();
+    await page.waitForTimeout(900);
+    await expect(page.getByTestId("prompt-input")).toHaveValue("");
+    await expect(page.getByTestId("dictation-hud")).toHaveCount(0);
+
+    // A normal (uncancelled) dictation run still injects the cleaned text.
+    await page.unroute("**/api/dictation/cleanup");
+    await page.getByTestId("mic-btn").click();
+    await expect(page.getByTestId("prompt-input")).toHaveValue(/Super Forge/i, { timeout: 5000 });
+  });
 });

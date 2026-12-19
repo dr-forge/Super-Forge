@@ -42,8 +42,12 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] End-to-end **Interactive Conversation Branching & Fork Switcher** (per-message `⑂ Fork` action, inline `‹ i / N ›` sibling branch switcher at fork points, subtle active-branch header indicator, and model requests carrying only the active branch's strict ancestor path)
 - [x] **Rules & Memory Local Export & Temporary Chat** (one-click **Export Markdown** / **Export JSON** of `SUPERFORGE.md` in Settings → Rules & Memory, plus a **Temporary (No-Memory) Chat** toggle that skips rules & memory injection and is never saved locally) and workspace rules & memory injection into normal chat requests
 - [x] **Multi-turn context bugfix**: chat completion requests previously contained only the latest prompt; they now include prior turns of the active branch
-- [x] Automated Rust test suite: **77 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [x] Headless Playwright E2E UI test suite: **20 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] End-to-end **Multi-Model Side-by-Side Comparison** (`sf-core::compare`, mock server `POST /api/compare`, Tauri `compare_models`, `ModelCompareDrawer` with 2–4 model selection, per-candidate latency / token / tok/s telemetry, **Fastest** / **Most Detailed** badges, and **Adopt into chat** into the active branch; open via chat header, home screen, Command Palette, or `/compare`)
+- [x] **Rules & Memory export size estimates**: exact UTF-8 size shown on the **Export Markdown** / **Export JSON** buttons plus `SUPERFORGE.md` line, word, and byte counts
+- [x] **Per-turn telemetry pill** on assistant messages showing response latency and estimated completion tokens (e.g. `420 ms · ~38 tok`)
+- [x] Dictation bugfixes: `VadGuard::has_speech` no longer panics on `frame_size == 0`, rejects empty audio, and sub-frame clicks no longer bypass `min_active_frames`; cancelling dictation (Esc) while Pass A cleanup is in flight no longer injects stale text
+- [x] Automated Rust test suite: **92 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **25 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 
