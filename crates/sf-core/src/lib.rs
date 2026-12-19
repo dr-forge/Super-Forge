@@ -10,6 +10,7 @@ pub mod session;
 pub mod skills;
 pub mod slots;
 pub mod subagents;
+pub mod usage;
 
 pub use compare::{
     build_comparison_report, estimate_token_count, run_simulated_comparison,
@@ -59,4 +60,10 @@ pub use context::{
 
 pub use queue::{
     PromptQueue, PromptQueueSnapshot, QueueError, QueuedPrompt, MAX_QUEUED_PROMPTS,
+};
+
+pub use usage::{
+    estimate_cost_usd, pricing_for_model, BudgetStatus, ModelPricing, ModelUsageBreakdown,
+    RecordUsageInput, SourceUsageBreakdown, UsageBudgetConfig, UsageError, UsageEvent,
+    UsageLedger, UsageSource, UsageSummary, DEFAULT_BUDGET_WARN_PERCENT, DEFAULT_DAILY_BUDGET_USD,
 };

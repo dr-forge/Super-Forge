@@ -290,3 +290,30 @@
 4. **Bugfix: Streaming Abort Race Condition in `App.tsx`**
    - Audit finding: `handleSubmit`'s `finally` block unconditionally ran `setIsStreaming(false)` and a duplicate misaligned `setStreamingSessionId(null)` outside the `if (streamAbortRef.current === abortController)` guard. Aborting a stream and immediately starting a new stream allowed the stale aborted promise's `finally` to clobber the newer active stream's `isStreaming` state. Additionally, `handleSubmit` checked the asynchronous React `isStreaming` state rather than `streamAbortRef.current !== null`, which could block immediate dispatch right after `stopActiveStream()`.
    - **Super Forge action**: Scoped `setIsStreaming(false)` and `setStreamingSessionId(null)` inside `if (streamAbortRef.current === abortController)`, removed the duplicate call, guarded `handleSubmit` with `streamAbortRef.current !== null`, and added a Playwright E2E regression test proving a newer stream remains active when an earlier aborted stream settles.
+
+---
+
+## 16. Hourly Pass Research Updates — Dec 19, 2026 — 3:00 AM PST
+
+1. **Opaque Usage Limits & Cost Anxiety Across AI Coding Harnesses (Google Antigravity & HN Developer Consensus)**
+   - Independent reviews and 301 Hacker News opinions from 259 developers show that while users appreciate fast scoped code generation and agent-first workflows that produce plans and verifiable proof, **usage limits and opaque quotas** are the single most criticized pain point (49 mentions, 31 complaints on HN; vague weekly/5-hour quota refreshes).
+   - Sources:
+     - [DevConsensus — Antigravity Review: What Hacker News Developers Say](https://devconsensus.com/tools/antigravity)
+     - [Mivi — Google Antigravity review (Nov 17, 2026): pricing, pros and cons](https://mivi.pro/reviews/google-antigravity/)
+     - [Nimbalyst — Google Antigravity IDE Review (2026): Worth Switching?](https://nimbalyst.com/blog/antigravity-ide-review/)
+   - Verification: all three fetched this pass via `webFetch`.
+   - **Super Forge action**: Shipped an end-to-end **Transparent Usage, Token & Cost Ledger** (`sf-core::usage`, `sf-mock-server` `/api/usage*`, Tauri v2 IPC, `UsageLedgerDrawer`, chat header live pill, Command Palette, and `/usage` slash command) tracking per-model prompt/completion tokens, estimated cloud spend, **local $0.00 savings vs frontier cloud**, configurable daily budget alerts (`Healthy` / `Warning` / `Exceeded`), and one-click JSON/CSV export.
+
+2. **Direct Artifact Editing & Quick-Action Shortcuts (Claude Artifacts vs ChatGPT Canvas)**
+   - Comparative analysis of Claude Artifacts and ChatGPT Canvas highlights that users loved Canvas's inline direct editing and targeted quick-action shortcuts alongside Artifacts' standalone side-panel workspace — especially after OpenAI removed Canvas from GPT-5.5 Instant/Thinking in May 2026.
+   - Source:
+     - [TryArtifacts — Claude Artifacts vs ChatGPT Canvas: What Changed in 2026](https://tryartifacts.com/blog/claude-artifacts-vs-chatgpt-canvas)
+   - Verification: fetched this pass via `webFetch`.
+   - **Super Forge action**: Tweaked `ArtifactCanvas` to add **Canvas Quick-Action Shortcuts** (`Add Comments`, `Simplify`, `Harden`) that open directly into Super Forge's inspectable inline hunk diff reviewer, added line/character count metadata, and fixed stale `diffNotice` banners lingering when switching between artifacts.
+
+3. **Local-First Trust & Predictable State Persistence (Claude Cowork HN Analysis)**
+   - Across 296 Hacker News commenters reviewing Claude Cowork, critics repeatedly flagged file-exfiltration risks and flaky reliability, underscoring the value of local-first defaults and rock-solid session state recovery.
+   - Source:
+     - [HackerApproved — Claude Cowork: what 296 Hacker News commenters say](https://hackerapproved.com/p/claude-cowork/)
+   - Verification: fetched this pass via `webFetch`.
+   - **Super Forge action (Bugfix)**: Fixed a **Streaming Persistence & Branch-Head Hydration Bug** in `App.tsx` and `lib/branches.ts`: previously, stripping empty streaming placeholders before writing to `localStorage` left `activeHeadId` dangling (causing reload to silently jump onto a newer sibling branch) and left `streaming: true` on partially streamed messages (permanently hiding their message action bar). Added `sanitizeMessagesForStorage` (walking `activeHeadId` back along the active branch's `parentId` chain and clearing stale `streaming` flags) before normalization and on persistence, plus a Playwright E2E regression test.

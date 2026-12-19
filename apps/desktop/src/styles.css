@@ -4712,3 +4712,258 @@ button.token-pill.context-budget-pill:hover {
   border-color: var(--accent);
   color: var(--accent);
 }
+
+
+/* Artifact Canvas Quick-Action Shortcuts */
+.artifact-quick-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 14px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  flex-wrap: wrap;
+}
+
+.artifact-meta {
+  font-size: 11px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.artifact-quick-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.artifact-quick-btn {
+  font-size: 11px;
+  padding: 3px 8px;
+}
+
+/* Usage & Cost Ledger Pill & Drawer */
+.usage-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+
+.usage-pill-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  background: #34d399;
+}
+
+.usage-header-pill.warning .usage-pill-dot {
+  background: #f59e0b;
+}
+
+.usage-header-pill.exceeded .usage-pill-dot {
+  background: #ef4444;
+}
+
+.usage-drawer-card {
+  width: min(760px, 94vw);
+  max-height: 86vh;
+  display: flex;
+  flex-direction: column;
+}
+
+.usage-drawer-body {
+  padding: 16px 20px 20px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.usage-scope-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.usage-export-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.usage-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 10px;
+}
+
+.usage-kpi-card {
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.usage-kpi-label {
+  font-size: 11px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.usage-kpi-value {
+  font-size: 17px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.usage-kpi-sub {
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.usage-savings {
+  color: #34d399;
+}
+
+.usage-status-healthy {
+  color: #34d399;
+}
+
+.usage-status-warning {
+  color: #f59e0b;
+}
+
+.usage-status-exceeded {
+  color: #ef4444;
+}
+
+.usage-budget-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border-subtle);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.usage-budget-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease;
+}
+
+.usage-fill-healthy {
+  background: #34d399;
+}
+
+.usage-fill-warning {
+  background: #f59e0b;
+}
+
+.usage-fill-exceeded {
+  background: #ef4444;
+}
+
+.usage-budget-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+}
+
+.usage-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.usage-field input {
+  width: 120px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  font-size: 13px;
+}
+
+.usage-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.usage-section h3 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.usage-empty {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+
+.usage-table {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.usage-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-surface);
+  font-size: 13px;
+}
+
+.usage-row-main,
+.usage-row-metrics {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.usage-origin-pill {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-subtle);
+}
+
+.usage-origin-pill.local {
+  color: #34d399;
+}
+
+.usage-origin-pill.cloud {
+  color: #93c5fd;
+}
+
+.chat-header {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+.chat-header-actions {
+  flex-wrap: wrap;
+}

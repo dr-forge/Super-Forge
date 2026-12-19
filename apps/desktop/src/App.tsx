@@ -8,6 +8,7 @@ import { ModelCompareDrawer } from "./components/ModelCompareDrawer";
 import { ContextCompactDrawer } from "./components/ContextCompactDrawer";
 import { CommandTerminalDrawer } from "./components/CommandTerminalDrawer";
 import { RewindDrawer } from "./components/RewindDrawer";
+import { UsageLedgerDrawer } from "./components/UsageLedgerDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -28,6 +29,8 @@ import {
   deleteSkill,
   expandSkillInput,
   fetchRoutines,
+  fetchUsageSummary,
+  recordUsageEvent,
   fetchSkills,
   fetchWorkspaceRules,
   parseExecutionPlan,
@@ -53,6 +56,7 @@ import {
   newNodeId,
   normalizeMessageTree,
   resolveBranchesLocally,
+  sanitizeMessagesForStorage,
   type BranchAction,
   type BranchView,
 } from "./lib/branches";
@@ -77,6 +81,7 @@ import {
   SubAgentBatchReport,
   ModelComparisonCandidate,
   PromptQueueSnapshot,
+  UsageSummary,
   ChatCheckpoint,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   AutoCompactThreshold,
@@ -279,15 +284,16 @@ export function App() {
   const [sessions, setSessions] = useState<ChatSessionItem[]>(() => {
     if (persisted.sessions && persisted.sessions.length > 0) {
       return persisted.sessions.map((s) => {
-        const messages = normalizeMessageTree(s.messages);
+        const sanitized = sanitizeMessagesForStorage(s.messages, s.activeHeadId);
+        const messages = normalizeMessageTree(sanitized.messages);
         const headKnown =
-          s.activeHeadId === null ||
-          (typeof s.activeHeadId === "string" && messages.some((m) => m.id === s.activeHeadId));
+          sanitized.activeHeadId === null ||
+          messages.some((m) => m.id === sanitized.activeHeadId);
         return {
           ...s,
           messages,
           activeHeadId: headKnown
-            ? s.activeHeadId
+            ? sanitized.activeHeadId
             : messages.length > 0
               ? messages[messages.length - 1].id
               : null,
@@ -449,6 +455,10 @@ export function App() {
   // Artifact Canvas
   const [activeArtifact, setActiveArtifact] = useState<{ title: string; code: string } | null>(null);
 
+  // Usage & Cost Ledger drawer + live summary
+  const [usageDrawerOpen, setUsageDrawerOpen] = useState(false);
+  const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
+
   // Quick Search / Command Palette (Ctrl+K / Ctrl+P / Sidebar Search)
   const [paletteOpen, setPaletteOpen] = useState(false);
 
@@ -467,11 +477,16 @@ export function App() {
     try {
       const persistedSessions = sessions
         .filter((s) => !s.temporary)
-        .map((s) => ({
-          ...s,
-          // Never persist half-streamed replies.
-          messages: s.messages.filter((m) => !(m.streaming && !m.content)),
-        }));
+        .map((s) => {
+          // Strip empty streaming placeholders, walk activeHeadId back along the SAME branch,
+          // and clear stale streaming flags so message actions are never locked out on reload.
+          const sanitized = sanitizeMessagesForStorage(s.messages, s.activeHeadId);
+          return {
+            ...s,
+            messages: sanitized.messages,
+            activeHeadId: sanitized.activeHeadId,
+          };
+        });
       const payload: PersistedState = {
         theme,
         sessions: persistedSessions,
@@ -536,6 +551,10 @@ export function App() {
 
     fetchRoutines()
       .then((list) => setRoutines(list))
+      .catch(() => {});
+
+    fetchUsageSummary()
+      .then((summary) => setUsageSummary(summary))
       .catch(() => {});
   }, [persisted.rules]);
 
@@ -1199,6 +1218,10 @@ export function App() {
         openContextDrawer(rawPrompt.replace(/^\S+/, "").trim());
         return;
       }
+      if (cmd === "/usage") {
+        setUsageDrawerOpen(true);
+        return;
+      }
       if (cmd === "/settings") {
         openSettings("models");
         return;
@@ -1504,6 +1527,21 @@ export function App() {
         })
       );
 
+      const turnLatencyMs = Math.max(1, Math.round(performance.now() - responseStartedAt));
+      const promptTok = estimateCompletionTokens(rawPrompt);
+      const completionTok = estimateCompletionTokens(result.content);
+      void recordUsageEvent({
+        sessionId: targetSessionId,
+        modelId: result.model || "qwen2.5-coder-7b-q4",
+        source: "chat",
+        promptTokens: promptTok,
+        completionTokens: completionTok,
+        latencyMs: turnLatencyMs,
+      })
+        .then(() => fetchUsageSummary())
+        .then((ws) => setUsageSummary(ws))
+        .catch(() => {});
+
       if (extracted) {
         setActiveArtifact({ title: extracted.title, code: extracted.code });
         const newArt: ArtifactItem = {
@@ -1801,6 +1839,7 @@ export function App() {
       { id: "compare", label: "Compare models side-by-side (/compare)", section: "Chat", onRun: () => openCompare() },
       { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", onRun: () => setPlanMode((v) => !v) },
       { id: "compact", label: "Compact context (/compact)", section: "Chat", onRun: () => openContextDrawer() },
+      { id: "usage-ledger", label: "Open Usage & Cost Ledger (/usage)", section: "Chat", onRun: () => setUsageDrawerOpen(true) },
       { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
@@ -2285,6 +2324,22 @@ export function App() {
                   >
                     Rewind{activeSession.checkpoints.length > 0 ? ` (${activeSession.checkpoints.length})` : ""}
                   </button>
+                  <button
+                    type="button"
+                    className={`token-pill usage-header-pill ${usageSummary?.budget_status ?? "healthy"}`}
+                    data-status={usageSummary?.budget_status ?? "healthy"}
+                    onClick={() => setUsageDrawerOpen(true)}
+                    aria-label="Open Usage & Cost Ledger"
+                    title="Open transparent Usage, Token & Cost Ledger (/usage)"
+                    data-testid="usage-ledger-pill"
+                  >
+                    <span className="usage-pill-dot" aria-hidden="true" />
+                    {usageSummary
+                      ? usageSummary.total_cost_usd === 0
+                        ? `${usageSummary.total_tokens.toLocaleString()}t · $0`
+                        : `${usageSummary.total_cost_usd.toFixed(2)}`
+                      : "Usage"}
+                  </button>
                   {contextBudget && (activeMessages.length > 0 || contextBudget.rules_tokens > 0) && (
                     <button
                       type="button"
@@ -2749,6 +2804,14 @@ export function App() {
         auditLog={commandAuditLog}
         onRecordAudit={(entry) => setCommandAuditLog((prev) => [entry, ...prev].slice(0, 50))}
         onClose={() => setCommandTerminalOpen(false)}
+      />
+
+      <UsageLedgerDrawer
+        open={usageDrawerOpen}
+        activeSessionId={activeSession?.id ?? ""}
+        activeSessionTitle={activeSession?.title ?? "Current Chat"}
+        onSummaryChange={(ws) => setUsageSummary(ws)}
+        onClose={() => setUsageDrawerOpen(false)}
       />
 
       <RewindDrawer

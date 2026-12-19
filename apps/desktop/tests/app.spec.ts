@@ -1372,4 +1372,151 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     expect(body).toContain("Portable AGENTS.md exported from Super Forge");
     expect(body).toContain("Super Forge Project Rules");
   });
+
+  test("Streaming persistence & branch-head hydration regression: reload stays on active branch and unlocks message actions", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.addInitScript(() => {
+      const payload = {
+        theme: "dark",
+        activeSessionId: "sess-persist-bug",
+        sessions: [
+          {
+            id: "sess-persist-bug",
+            title: "Branch Persistence Test",
+            projectId: "proj-sf",
+            mode: "chat",
+            pinned: false,
+            updatedAt: "Just now",
+            checkpoints: [],
+            activeHeadId: "00000000-0000-4000-8000-000000000003",
+            messages: [
+              {
+                id: "00000000-0000-4000-8000-000000000001",
+                parentId: null,
+                createdAtMs: 1000,
+                role: "user",
+                content: "Root prompt",
+                timestamp: "10:00 AM",
+              },
+              {
+                id: "00000000-0000-4000-8000-000000000002",
+                parentId: "00000000-0000-4000-8000-000000000001",
+                createdAtMs: 2000,
+                role: "assistant",
+                content: "Partial streamed answer on Branch 1",
+                streaming: true,
+                modelUsed: "qwen2.5-coder-7b-q4",
+                timestamp: "10:01 AM",
+              },
+              {
+                id: "00000000-0000-4000-8000-000000000003",
+                parentId: "00000000-0000-4000-8000-000000000002",
+                createdAtMs: 2500,
+                role: "assistant",
+                content: "",
+                streaming: true,
+                modelUsed: "qwen2.5-coder-7b-q4",
+                timestamp: "10:01 AM",
+              },
+              {
+                id: "00000000-0000-4000-8000-000000000004",
+                parentId: "00000000-0000-4000-8000-000000000001",
+                createdAtMs: 3000,
+                role: "assistant",
+                content: "Unrelated Branch 2 sibling reply",
+                modelUsed: "qwen2.5-coder-7b-q4",
+                timestamp: "10:02 AM",
+              },
+            ],
+          },
+        ],
+      };
+      window.localStorage.setItem("super-forge.workspace.v1", JSON.stringify(payload));
+    });
+
+    await page.goto("/");
+
+    // Must stay on Branch 1 (walked back from stripped empty placeholder to m-branch1-partial),
+    // NOT jump to the newer Branch 2 sibling at the end of messages[]!
+    const assistantMsgs = page.getByTestId("message-assistant");
+    await expect(assistantMsgs).toHaveCount(1);
+    await expect(assistantMsgs.first()).toContainText("Partial streamed answer on Branch 1");
+    await expect(assistantMsgs.first()).not.toContainText("Unrelated Branch 2 sibling reply");
+
+    // Stale streaming=true must be cleared so message actions (e.g. Fork from here) are visible!
+    await expect(assistantMsgs.first().locator(".message-actions")).toBeVisible();
+  });
+
+  test("Artifact Canvas quick-action shortcuts open inline hunk diff and clear stale notices on artifact switch", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    // Open the first Recent Artifact card on the home screen
+    const cards = page.locator(".artifact-card");
+    await expect(cards.first()).toBeVisible();
+    await cards.first().click();
+
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await expect(page.getByTestId("artifact-quick-bar")).toBeVisible();
+    await expect(page.getByTestId("artifact-meta")).toContainText("line");
+
+    // Click "Add Comments" quick action -> opens inline hunk diff
+    await page.getByTestId("artifact-quick-comments").click();
+    await expect(page.getByTestId("diff-apply-btn")).toBeVisible();
+    await page.getByTestId("diff-apply-btn").click();
+
+    // Diff notice appears and updated code includes the Doc annotation
+    await expect(page.getByTestId("artifact-diff-notice")).toBeVisible();
+    await expect(page.getByTestId("artifact-code-view")).toContainText("Doc: Annotated for readability");
+
+    // Switch to a different artifact -> stale diff notice must be cleared
+    await cards.nth(1).click();
+    await expect(page.getByTestId("artifact-diff-notice")).toHaveCount(0);
+  });
+
+  test("Transparent Usage, Token & Cost Ledger (/usage) tracks local savings, cloud budget alerts, and reset", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    // Send a chat turn to record local usage
+    const input = page.getByTestId("prompt-input");
+    await input.fill("Summarize Super Forge architecture in two sentences.");
+    await input.press("Enter");
+    await expect(page.getByTestId("message-assistant").first()).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("stop-stream-btn")).toHaveCount(0, { timeout: 10_000 });
+
+    // Header Usage pill should be visible and show recorded tokens
+    const usagePill = page.getByTestId("usage-ledger-pill");
+    await expect(usagePill).toBeVisible();
+    await expect(usagePill).toContainText(/\$/);
+
+    // Open Usage & Cost Ledger via /usage slash command
+    await input.fill("/usage");
+    await input.press("Enter");
+
+    const drawer = page.getByTestId("usage-ledger-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId("usage-model-breakdown")).toBeVisible();
+    await expect(page.getByTestId("usage-model-breakdown")).toContainText("Local $0");
+    await expect(page.getByTestId("usage-total-cost")).toContainText("$0.00");
+
+    // Update daily budget & warning threshold
+    await page.getByTestId("usage-daily-budget-input").fill("2.50");
+    await page.getByTestId("usage-warn-percent-input").fill("70");
+    await page.getByTestId("usage-save-budget-btn").click();
+    await expect(page.getByTestId("usage-notice")).toContainText("Saved daily budget: $2.50 (warn at 70%)");
+
+    // Reset ledger and verify clean empty state
+    await page.getByTestId("usage-reset-btn").click();
+    await expect(page.getByTestId("usage-total-tokens")).toHaveText("0");
+
+    await page.getByTestId("close-usage-ledger-btn").click();
+    await expect(drawer).toHaveCount(0);
+  });
 });

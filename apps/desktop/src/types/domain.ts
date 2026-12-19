@@ -490,3 +490,57 @@ export interface PromptQueueSnapshot {
   count: number;
   paused: boolean;
 }
+
+export type UsageSource = "chat" | "compare" | "sub_agent" | "routine";
+export type BudgetStatus = "healthy" | "warning" | "exceeded";
+
+export interface UsageEvent {
+  id: string;
+  session_id: string;
+  model_id: string;
+  source: UsageSource;
+  prompt_tokens: number;
+  completion_tokens: number;
+  latency_ms: number;
+  estimated_cost_usd: number;
+  cloud_savings_usd: number;
+  is_local: boolean;
+  timestamp_ms: number;
+}
+
+export interface ModelUsageBreakdown {
+  model_id: string;
+  is_local: boolean;
+  requests: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  cost_usd: number;
+  savings_usd: number;
+}
+
+export interface SourceUsageBreakdown {
+  source: UsageSource;
+  requests: number;
+  total_tokens: number;
+  cost_usd: number;
+}
+
+export interface UsageSummary {
+  scope_session_id: string | null;
+  total_events: number;
+  total_prompt_tokens: number;
+  total_completion_tokens: number;
+  total_tokens: number;
+  total_cost_usd: number;
+  local_events: number;
+  cloud_events: number;
+  estimated_cloud_savings_usd: number;
+  daily_budget_usd: number;
+  warn_at_percent: number;
+  budget_used_percent: number;
+  budget_status: BudgetStatus;
+  by_model: ModelUsageBreakdown[];
+  by_source: SourceUsageBreakdown[];
+  recent_events: UsageEvent[];
+}

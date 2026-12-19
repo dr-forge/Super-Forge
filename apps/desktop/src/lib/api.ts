@@ -32,6 +32,8 @@ import {
   CommandSafetyAssessment,
   PromptQueueSnapshot,
   QueuedPromptItem,
+  UsageSource,
+  UsageSummary,
   CompactionResult,
   ContextBudget,
   ContextTurn,
@@ -858,4 +860,94 @@ export async function clearPromptQueue(sessionId: string): Promise<PromptQueueSn
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return (await res.json()) as PromptQueueSnapshot;
+}
+
+/** Fetches the usage, token, cost, and local-savings ledger summary. */
+export async function fetchUsageSummary(sessionId?: string): Promise<UsageSummary> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<UsageSummary>("get_usage_summary", {
+      sessionId: sessionId ?? null,
+    });
+  }
+  const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const res = await fetch(`${MOCK_BASE}/api/usage${qs}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as UsageSummary;
+}
+
+/** Records a model usage event (chat, compare, sub_agent, or routine). */
+export async function recordUsageEvent(input: {
+  sessionId: string;
+  modelId: string;
+  source?: UsageSource;
+  promptTokens: number;
+  completionTokens: number;
+  latencyMs?: number;
+}): Promise<UsageSummary> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<UsageSummary>("record_usage_event", {
+      sessionId: input.sessionId,
+      modelId: input.modelId,
+      source: input.source ?? "chat",
+      promptTokens: input.promptTokens,
+      completionTokens: input.completionTokens,
+      latencyMs: input.latencyMs ?? 0,
+    });
+  }
+  return postJson<UsageSummary>("/api/usage/record", {
+    session_id: input.sessionId,
+    model_id: input.modelId,
+    source: input.source ?? "chat",
+    prompt_tokens: input.promptTokens,
+    completion_tokens: input.completionTokens,
+    latency_ms: input.latencyMs ?? 0,
+  });
+}
+
+/** Updates the daily usage budget and warning percentage threshold. */
+export async function updateUsageBudget(
+  dailyBudgetUsd: number,
+  warnAtPercent: number
+): Promise<UsageSummary> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<UsageSummary>("update_usage_budget", {
+      dailyBudgetUsd,
+      warnAtPercent,
+    });
+  }
+  return postJson<UsageSummary>("/api/usage/budget", {
+    daily_budget_usd: dailyBudgetUsd,
+    warn_at_percent: warnAtPercent,
+  });
+}
+
+/** Clears usage ledger events for a session or the whole workspace. */
+export async function clearUsageLedger(sessionId?: string): Promise<UsageSummary> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<UsageSummary>("clear_usage_ledger", {
+      sessionId: sessionId ?? null,
+    });
+  }
+  const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const res = await fetch(`${MOCK_BASE}/api/usage${qs}`, { method: "DELETE" });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as UsageSummary;
+}
+
+/** Exports usage ledger events as CSV text. */
+export async function exportUsageCsv(sessionId?: string): Promise<string> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<string>("export_usage_csv", {
+      sessionId: sessionId ?? null,
+    });
+  }
+  const qs = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  const res = await fetch(`${MOCK_BASE}/api/usage/export.csv${qs}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return await res.text();
 }

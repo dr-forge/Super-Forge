@@ -15,7 +15,7 @@ use sf_core::{
     ScheduledRoutine, SkillDefinition, run_simulated_comparison, ComparisonSimOptions,
     ModelComparisonReport, SkillExpansion, SkillRegistry, SubAgentRole, SubAgentTask,
     compact_context, compute_context_budget as core_compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
-    ContextBudgetRequest,
+    ContextBudgetRequest, RecordUsageInput, UsageLedger, UsageSource, UsageSummary,
 };
 use sf_decision::{
     assess_command_safety, resolve_reasoning_effort as decide_reasoning_effort,
@@ -367,9 +367,80 @@ fn clear_prompt_queue(
     guard.list(&session_id)
 }
 
+
+#[tauri::command]
+fn get_usage_summary(
+    state: tauri::State<'_, Mutex<UsageLedger>>,
+    session_id: Option<String>,
+) -> UsageSummary {
+    state.lock().unwrap().summarize(session_id.as_deref())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn record_usage_event(
+    state: tauri::State<'_, Mutex<UsageLedger>>,
+    session_id: String,
+    model_id: String,
+    source: Option<UsageSource>,
+    prompt_tokens: usize,
+    completion_tokens: usize,
+    latency_ms: Option<u64>,
+) -> Result<UsageSummary, String> {
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let mut guard = state.lock().unwrap();
+    guard
+        .record(RecordUsageInput {
+            session_id: session_id.clone(),
+            model_id,
+            source: source.unwrap_or(UsageSource::Chat),
+            prompt_tokens,
+            completion_tokens,
+            latency_ms: latency_ms.unwrap_or(0),
+            timestamp_ms: now_ms,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(guard.summarize(Some(&session_id)))
+}
+
+#[tauri::command]
+fn update_usage_budget(
+    state: tauri::State<'_, Mutex<UsageLedger>>,
+    daily_budget_usd: f64,
+    warn_at_percent: u8,
+) -> Result<UsageSummary, String> {
+    let mut guard = state.lock().unwrap();
+    guard
+        .set_budget(daily_budget_usd, warn_at_percent)
+        .map_err(|e| e.to_string())?;
+    Ok(guard.summarize(None))
+}
+
+#[tauri::command]
+fn clear_usage_ledger(
+    state: tauri::State<'_, Mutex<UsageLedger>>,
+    session_id: Option<String>,
+) -> UsageSummary {
+    let mut guard = state.lock().unwrap();
+    guard.clear(session_id.as_deref());
+    guard.summarize(session_id.as_deref())
+}
+
+#[tauri::command]
+fn export_usage_csv(
+    state: tauri::State<'_, Mutex<UsageLedger>>,
+    session_id: Option<String>,
+) -> String {
+    state.lock().unwrap().export_csv(session_id.as_deref())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(PromptQueue::new()))
+        .manage(Mutex::new(UsageLedger::new()))
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
             get_model_catalog,
@@ -401,7 +472,12 @@ fn main() {
             take_queued_prompt,
             pop_latest_queued_prompt,
             set_prompt_queue_paused,
-            clear_prompt_queue
+            clear_prompt_queue,
+            get_usage_summary,
+            record_usage_event,
+            update_usage_budget,
+            clear_usage_ledger,
+            export_usage_csv
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");
