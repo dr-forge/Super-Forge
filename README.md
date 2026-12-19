@@ -66,8 +66,11 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] **Cross-Model Second-Opinion & Adversarial Review (`/critique`)**: independent second-model audit in Standard (bugs, security, edge cases) or Adversarial (challenge design, verification, bounds) mode with severity-tagged findings, same-model warnings, Usage Ledger accounting, Markdown copy/insert, and one-click `2nd Opinion` from `ArtifactCanvas`
 - [x] **Parallel Sub-Agents worktree scope & Copy Synthesis**: per-task isolated worktree scope badges (`read-only snapshot` vs `isolated branch`) across planned tasks, result cards, and synthesis Markdown, plus one-click Copy Synthesis
 - [x] **Background streaming deletion bugfix**: deleting a non-active chat that is still streaming now aborts its SSE stream immediately and avoids state-updater side effects
-- [x] Automated Rust test suite: **138 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [x] Headless Playwright E2E UI test suite: **47 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] **Deterministic Lifecycle Hooks & Fail-Closed Guardrail Studio (`/hooks`)**: declarative lifecycle rules (`PreCommand`, `PostCommand`, `PreSend`, `OnArtifact`, `OnStop`) defaulting to `fail_closed` with live security auditing (`FAIL_OPEN_GUARD`, `OVERLY_BROAD_DENY`, `UNSAFE_HOOK_SINK`), dry-run simulator, portable `hooks.json` export, and live `PreCommand` enforcement in the sandboxed command runner
+- [x] **600-Token Session Handoff Pack (`/compact`)**: structured, token-budgeted Markdown handoff generator (Goal & Constraints, Confirmed Decisions, Artifacts & Files, Latest State & Next Step) with token-savings badge and one-click Copy Handoff
+- [x] **`/clear` compaction-snapshot bugfix**: clearing a chat now purges any pre-compaction snapshot so deleted messages cannot be resurrected via `/compact`
+- [x] Automated Rust test suite: **147 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **50 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 

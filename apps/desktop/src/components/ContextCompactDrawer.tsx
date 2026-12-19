@@ -1,10 +1,11 @@
 import { useEffect, useState } from "react";
-import { compactConversationContext, fetchContextBudget } from "../lib/api";
+import { buildContextHandoff, compactConversationContext, fetchContextBudget } from "../lib/api";
 import {
   AutoCompactThreshold,
   CompactionResult,
   ContextBudget,
   ContextTurn,
+  HandoffPackResult,
 } from "../types/domain";
 
 export const KEEP_RECENT_OPTIONS = [1, 2, 4, 6, 8] as const;
@@ -17,6 +18,7 @@ export const THRESHOLD_OPTIONS: { value: AutoCompactThreshold; label: string }[]
 
 interface ContextCompactDrawerProps {
   open: boolean;
+  sessionTitle?: string;
   rulesText: string;
   messages: ContextTurn[];
   windowTokens: number;
@@ -33,6 +35,7 @@ const fmt = (n: number) => n.toLocaleString();
 
 export function ContextCompactDrawer({
   open,
+  sessionTitle,
   rulesText,
   messages,
   windowTokens,
@@ -50,12 +53,18 @@ export function ContextCompactDrawer({
   const [focus, setFocus] = useState(initialFocus);
   const [preview, setPreview] = useState<CompactionResult | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
+  const [handoff, setHandoff] = useState<HandoffPackResult | null>(null);
+  const [handoffError, setHandoffError] = useState<string | null>(null);
+  const [handoffCopied, setHandoffCopied] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setFocus(initialFocus);
     setPreview(null);
     setPreviewError(null);
+    setHandoff(null);
+    setHandoffError(null);
+    setHandoffCopied(false);
     // Reset only when the drawer opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -97,6 +106,31 @@ export function ContextCompactDrawer({
   const conversationTokens = budget ? budget.user_tokens + budget.assistant_tokens : 0;
   const startupShare =
     budget && budget.total_tokens > 0 ? Math.round((budget.rules_tokens / budget.total_tokens) * 100) : 0;
+
+  const handleBuildHandoff = async () => {
+    setHandoffError(null);
+    setHandoffCopied(false);
+    try {
+      const pack = await buildContextHandoff({
+        title: sessionTitle,
+        messages,
+        focus: focus.trim() || undefined,
+        max_tokens: 600,
+      });
+      setHandoff(pack);
+    } catch (err) {
+      setHandoff(null);
+      setHandoffError(err instanceof Error ? err.message : "Handoff pack failed");
+    }
+  };
+
+  const handleCopyHandoff = async () => {
+    if (!handoff) return;
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(handoff.markdown).catch(() => {});
+    }
+    setHandoffCopied(true);
+  };
 
   const handlePreview = async () => {
     setPreviewError(null);
@@ -279,6 +313,15 @@ export function ContextCompactDrawer({
           >
             Apply Compaction
           </button>
+          <button
+            type="button"
+            className="secondary-btn"
+            disabled={messages.length === 0}
+            onClick={handleBuildHandoff}
+            data-testid="context-handoff-btn"
+          >
+            Build 600-Token Handoff
+          </button>
           <span className="compare-hint">
             {messages.length} message{messages.length === 1 ? "" : "s"} on the active branch
           </span>
@@ -299,6 +342,36 @@ export function ContextCompactDrawer({
             </div>
             <pre className="context-preview-summary" data-testid="context-preview-summary">
               {preview.summary_markdown}
+            </pre>
+          </div>
+        )}
+        {handoffError && (
+          <div className="compare-error" data-testid="context-handoff-error">
+            {handoffError}
+          </div>
+        )}
+
+        {handoff && (
+          <div className="context-preview" data-testid="context-handoff-preview">
+            <div
+              className="context-preview-stats"
+              style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}
+            >
+              <span data-testid="context-handoff-stats">
+                600-Token Handoff Pack · ~{fmt(handoff.estimated_tokens)} tokens (from{" "}
+                {fmt(handoff.source_tokens)} · {handoff.reduction_percent}% smaller)
+              </span>
+              <button
+                type="button"
+                className="secondary-btn"
+                onClick={handleCopyHandoff}
+                data-testid="context-handoff-copy-btn"
+              >
+                {handoffCopied ? "Copied Handoff" : "Copy Handoff"}
+              </button>
+            </div>
+            <pre className="context-preview-summary" data-testid="context-handoff-markdown">
+              {handoff.markdown}
             </pre>
           </div>
         )}

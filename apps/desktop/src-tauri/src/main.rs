@@ -6,6 +6,9 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sf_core::{
+    build_handoff_pack as core_build_handoff_pack, HandoffPackRequest, HandoffPackResult,
+    CreateHookInput, HookAuditFinding, HookDefinition, HookEvaluationRequest, HookEvaluationResult,
+    HookExport, HookRegistry, UpdateHookInput,
     PromptQueue, PromptQueueSnapshot, QueuedPrompt,
     apply_hunk_decisions, compute_line_diff, effective_max_output_tokens, evaluate_routine_prompt_safety,
     parse_plan_markdown as core_parse_plan_markdown,
@@ -490,10 +493,69 @@ fn run_cross_model_review(
     core_run_cross_model_review(&request).map_err(|e| e.to_string())
 }
 
+#[tauri::command]
+fn build_context_handoff(request: HandoffPackRequest) -> Result<HandoffPackResult, String> {
+    core_build_handoff_pack(&request).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct TauriHooksList {
+    hooks: Vec<HookDefinition>,
+    audit_findings: Vec<HookAuditFinding>,
+}
+
+#[tauri::command]
+fn list_hooks(state: tauri::State<'_, Mutex<HookRegistry>>) -> TauriHooksList {
+    let guard = state.lock().unwrap();
+    TauriHooksList {
+        hooks: guard.list(),
+        audit_findings: guard.audit_all(),
+    }
+}
+
+#[tauri::command]
+fn create_hook(
+    state: tauri::State<'_, Mutex<HookRegistry>>,
+    input: CreateHookInput,
+) -> Result<HookDefinition, String> {
+    state.lock().unwrap().create(input).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn update_hook(
+    state: tauri::State<'_, Mutex<HookRegistry>>,
+    id: String,
+    patch: UpdateHookInput,
+) -> Result<HookDefinition, String> {
+    state.lock().unwrap().update(&id, patch).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_hook(
+    state: tauri::State<'_, Mutex<HookRegistry>>,
+    id: String,
+) -> Result<(), String> {
+    state.lock().unwrap().delete(&id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn evaluate_hooks(
+    state: tauri::State<'_, Mutex<HookRegistry>>,
+    request: HookEvaluationRequest,
+) -> HookEvaluationResult {
+    state.lock().unwrap().evaluate(&request)
+}
+
+#[tauri::command]
+fn export_hooks_json(state: tauri::State<'_, Mutex<HookRegistry>>) -> HookExport {
+    state.lock().unwrap().export_json()
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(PromptQueue::new()))
         .manage(Mutex::new(UsageLedger::new()))
+        .manage(Mutex::new(HookRegistry::with_defaults()))
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
             get_model_catalog,
@@ -536,7 +598,14 @@ fn main() {
             search_chat_transcripts,
             export_chat_transcript,
             build_memory_context,
-            export_memories_markdown
+            export_memories_markdown,
+            build_context_handoff,
+            list_hooks,
+            create_hook,
+            update_hook,
+            delete_hook,
+            evaluate_hooks,
+            export_hooks_json
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

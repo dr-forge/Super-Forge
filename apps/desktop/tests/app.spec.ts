@@ -1883,4 +1883,110 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     const prefilled = await page.getByTestId("review-content-input").inputValue();
     expect(prefilled.trim().length).toBeGreaterThan(10);
   });
+
+  test("Bugfix regression: /clear purges pre-compaction snapshot so cleared messages cannot be resurrected", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Send 3 user messages (producing 6 total messages) so compaction is eligible
+    const msgs = ["First architecture requirement", "Second security constraint", "Third verification step"];
+    for (let i = 0; i < msgs.length; i++) {
+      await page.getByTestId("prompt-input").fill(msgs[i]);
+      await page.getByTestId("send-btn").click();
+      await expect(page.getByTestId("message-assistant")).toHaveCount(i + 1, { timeout: 10000 });
+      await expect(page.getByTestId("stop-btn")).toHaveCount(0, { timeout: 10000 });
+    }
+
+    // Open /compact, preview with keep_recent=2, and apply compaction
+    await page.getByTestId("prompt-input").fill("/compact");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("context-compact-drawer")).toBeVisible();
+    await page.getByTestId("context-keep-recent").selectOption("2");
+    await page.getByTestId("context-preview-btn").click();
+    await expect(page.getByTestId("context-preview")).toBeVisible();
+    await page.getByTestId("context-apply-btn").click();
+    await expect(page.getByTestId("context-compact-drawer")).toHaveCount(0);
+
+    // Run /clear — this must clear messages AND drop compactionSnapshot
+    await page.getByTestId("prompt-input").fill("/clear");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-user")).toHaveCount(0);
+
+    // Re-open /compact: Restore Pre-Compaction Snapshot button must NOT appear
+    await page.getByTestId("prompt-input").fill("/compact");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("context-compact-drawer")).toBeVisible();
+    await expect(page.getByTestId("context-restore-btn")).toHaveCount(0);
+  });
+
+  test("Context & Compaction tweak: generates a 600-token structured Session Handoff Pack", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    await page.getByTestId("prompt-input").fill("Plan the fail-closed lifecycle hooks architecture.");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 10000 });
+    await expect(page.getByTestId("stop-btn")).toHaveCount(0, { timeout: 10000 });
+
+    // Open /compact and generate the 600-token handoff pack
+    await page.getByTestId("prompt-input").fill("/compact keep fail-closed defaults");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("context-compact-drawer")).toBeVisible();
+
+    await page.getByTestId("context-handoff-btn").click();
+    await expect(page.getByTestId("context-handoff-preview")).toBeVisible();
+    await expect(page.getByTestId("context-handoff-stats")).toContainText("600-Token Handoff Pack");
+    await expect(page.getByTestId("context-handoff-markdown")).toContainText("## 1. Goal & Constraints");
+    await expect(page.getByTestId("context-handoff-markdown")).toContainText("Focus: keep fail-closed defaults");
+
+    const copyBtn = page.getByTestId("context-handoff-copy-btn");
+    await copyBtn.click();
+    await expect(copyBtn).toHaveText("Copied Handoff");
+  });
+
+  test("Lifecycle Hooks Studio (/hooks): CRUD, fail-open security audit, dry-run simulator, and hooks.json export", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Open via /hooks slash command
+    await page.getByTestId("prompt-input").fill("/hooks");
+    await page.getByTestId("send-btn").click();
+    const drawer = page.getByTestId("hooks-drawer");
+    await expect(drawer).toBeVisible();
+
+    // Default hooks pass security audit cleanly
+    await expect(page.getByTestId("hooks-audit-banner")).toContainText("0 findings");
+
+    // Dry-run simulator blocks 'rm -rf /tmp/build' via default PreCommand hook
+    await page.getByTestId("hooks-sim-run-btn").click();
+    await expect(page.getByTestId("hooks-sim-decision")).toHaveText("DENY");
+
+    // Create a custom PreCommand hook
+    await page.getByTestId("hooks-create-name").fill("Block prod deploy");
+    await page.getByTestId("hooks-create-pattern").fill("deploy-prod.sh");
+    await page.getByTestId("hooks-create-message").fill("Production deploy script denied by hook.");
+    await page.getByTestId("hooks-create-submit").click();
+    await expect(drawer).toContainText("Block prod deploy");
+
+    // Dry-run against the custom hook
+    await page.getByTestId("hooks-sim-payload").fill("./scripts/deploy-prod.sh --yes");
+    await page.getByTestId("hooks-sim-run-btn").click();
+    await expect(page.getByTestId("hooks-sim-decision")).toHaveText("DENY");
+    await expect(page.getByTestId("hooks-sim-result")).toContainText("Production deploy script denied by hook.");
+
+    // Switching built-in Deny hook to FailOpen triggers FAIL_OPEN_GUARD audit finding
+    await page.getByTestId("hook-toggle-failmode-hook-block-rm-rf").click();
+    await expect(page.getByTestId("hook-audit-finding-FAIL_OPEN_GUARD")).toBeVisible();
+
+    // Restore back to FailClosed -> audit returns to 0 findings
+    await page.getByTestId("hook-toggle-failmode-hook-block-rm-rf").click();
+    await expect(page.getByTestId("hooks-audit-banner")).toContainText("0 findings");
+
+    // Export hooks.json
+    await page.getByTestId("hooks-export-btn").click();
+    await expect(page.getByTestId("hooks-export-summary")).toContainText("hooks.json");
+  });
 });

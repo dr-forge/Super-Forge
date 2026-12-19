@@ -33,6 +33,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/export", description: "Export this chat transcript as Markdown or JSON" },
   { command: "/memory", description: "Open inspectable Agent Memory Manager & MEMORY.md export" },
   { command: "/critique", description: "Run Cross-Model Second-Opinion or Adversarial Review (/critique [focus])" },
+  { command: "/hooks", description: "Open Deterministic Lifecycle Hooks & Fail-Closed Guardrail Studio" },
   { command: "/settings", description: "Open Settings" },
 ];
 

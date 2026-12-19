@@ -53,6 +53,14 @@ import {
   MemoryExport,
   CrossModelReviewRequest,
   CrossModelReviewReport,
+  HandoffPackResult,
+  HooksListResponse,
+  HookDefinition,
+  CreateHookPayload,
+  UpdateHookPayload,
+  HookEvent,
+  HookEvaluationResult,
+  HookExport,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -1095,4 +1103,77 @@ export async function runCrossModelReview(
     );
   }
   return data as CrossModelReviewReport;
+}
+
+/** Builds a 600-token structured Markdown handoff pack for starting a clean fresh session. */
+export async function buildContextHandoff(input: {
+  title?: string;
+  messages: ContextTurn[];
+  focus?: string;
+  max_tokens?: number;
+}): Promise<HandoffPackResult> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<HandoffPackResult>("build_context_handoff", { request: input });
+  return postJson<HandoffPackResult>("/api/context/handoff", input);
+}
+
+/** Lists deterministic lifecycle hooks and live security audit findings. */
+export async function listHooks(): Promise<HooksListResponse> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<HooksListResponse>("list_hooks");
+  const res = await fetch(`${MOCK_BASE}/api/hooks`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as HooksListResponse;
+}
+
+/** Creates a new lifecycle hook. */
+export async function createHook(input: CreateHookPayload): Promise<HookDefinition> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<HookDefinition>("create_hook", { input });
+  return postJson<HookDefinition>("/api/hooks", input);
+}
+
+/** Updates an existing lifecycle hook (enable/disable, fail_mode, pattern, action). */
+export async function updateHook(id: string, patch: UpdateHookPayload): Promise<HookDefinition> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<HookDefinition>("update_hook", { id, patch });
+  const res = await fetch(`${MOCK_BASE}/api/hooks/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as HookDefinition;
+}
+
+/** Deletes a lifecycle hook by id. */
+export async function deleteHook(id: string): Promise<void> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    await invoke<void>("delete_hook", { id });
+    return;
+  }
+  const res = await fetch(`${MOCK_BASE}/api/hooks/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+/** Dry-runs enabled hooks for a lifecycle event against a sample payload. */
+export async function evaluateHooks(input: {
+  event: HookEvent;
+  payload: string;
+}): Promise<HookEvaluationResult> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<HookEvaluationResult>("evaluate_hooks", { request: input });
+  return postJson<HookEvaluationResult>("/api/hooks/evaluate", input);
+}
+
+/** Exports all lifecycle hooks as portable hooks.json with exact UTF-8 byte count. */
+export async function exportHooksJson(): Promise<HookExport> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<HookExport>("export_hooks_json");
+  const res = await fetch(`${MOCK_BASE}/api/hooks/export`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return (await res.json()) as HookExport;
 }
