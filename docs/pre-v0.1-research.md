@@ -147,3 +147,23 @@
      - [Hacker Approved — Claude Cowork: what 296 Hacker News commenters say](https://hackerapproved.com/p/claude-cowork/)
      - [Go9x — Claude Cowork Review: An Honest Take (Dec 2026)](https://go9x.com/blog/claude-cowork-review)
    - **Super Forge action**: Built **Parallel Sub-Agents** end-to-end (`sf-core::subagents`, `sf-mock-server` `/api/subagents/plan` & `/api/subagents/run` with `tokio::task::JoinSet` concurrent execution, Tauri `plan_subagent_batch`, and `SubAgentsDrawer`) with flat per-agent status cards, routed model + prompt/completion token accounting, and per-task safety policy isolation so a blocked sub-task never crashes or taints its sibling agents.
+
+
+---
+
+## 10. Hourly Pass Research Updates — Dec 18, 2026 (9:00 PM PST)
+
+1. **Unmistakable Chat vs. Code Runtime Environment Boundaries (OpenAI Developer Community, Dec 17, 2026)**
+   - Users testing the merged ChatGPT + Codex desktop app pushed back on blurred runtime boundaries: *"Before the merger, I always knew exactly what each new thread was: a regular chat, a cloud Codex session, or a local Codex session. Now that everything is folded into the same space, it's genuinely confusing."* They specifically asked for unmistakable visual indicators in both the sidebar and active chat view distinguishing Regular Chat vs. Local Code sessions.
+   - Source: [OpenAI Developer Community — I don't oppose merging ChatGPT and Codex—but right now, only the usage limits feel merged, not the workflow (Dec 17, 2026)](https://community.openai.com/t/i-don-t-oppose-merging-chatgpt-and-codex-but-right-now-only-the-usage-limits-feel-merged-not-the-workflow/1436436)
+   - **Super Forge action**: Added per-session `mode` tracking (`chat` | `code`) persisted on `ChatSessionItem`, unmistakable `Chat` / `Code` runtime badges on every sidebar session row in `ChatSidebar`, and a highlighted per-thread `Code` vs. `Chat` environment toggle in the active chat header synced across thread switches — while preserving the Claude Desktop ergonomic layout, bottom-left gear Settings icon, dark/light visual design, and 16-bit Silkscreen header.
+
+2. **Voice-First Dictation Stutter/Filler Resilience & Fast Slash Commands (XDA Developers, Dec 15, 2026)**
+   - Hands-on Codex desktop/CLI users praised voice dictation specifically for *"how well it handles the umms, ahhs, stutters, and other vocal tics... while keeping the gist"* alongside compact, fast slash commands for repetitive workflows.
+   - Source: [XDA Developers — I stopped typing to Codex, and it turned into a completely different tool (Dec 15, 2026)](https://www.xda-developers.com/stopped-typing-to-codex-and-it-turned-into-a-completely-different-tool/)
+   - **Super Forge action**: Fixed a real Pass A dictation cleanup bug in `crates/sf-dictation/src/cleanup.rs` where quoted/parenthesized/bracketed custom dictionary words missed lookup, leading punctuation was dropped on substitution, and repeat-word collapse after fillers discarded terminal sentence punctuation (`.`, `?`, `!`).
+
+3. **Custom Slash Commands & Reusable Skills with `$ARGUMENTS` (Claude Code Skills, 2026)**
+   - One of the most widely adopted Claude Code workflows in 2026 is defining reusable Personal and Project-scoped Custom Slash Commands / Skills with `$ARGUMENTS` placeholder expansion so teams invoke repeatable code reviews, security audits, and test workflows with a single `/command`.
+   - Source: [Collabnix — Claude Code Memory: How to Use CLAUDE.md, Custom Slash Commands and Skills](https://collabnix.com/claude-code-memory-how-to-use-claude-md-custom-slash-commands-and-skills/)
+   - **Super Forge action**: Shipped **Custom Skills & Slash Commands** end-to-end across `sf-core::skills` (`SkillRegistry`, `normalize_skill_command`, `expand_skill_template`), `sf-mock-server` (`GET/POST /api/skills`, `DELETE /api/skills/{id}`, `POST /api/skills/expand`), Tauri IPC (`list_default_skills`, `expand_skill_command`), `SkillsView`, and inline `/` composer autocomplete with `$ARGUMENTS` expansion and per-message `Skill /command` telemetry badges.

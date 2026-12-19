@@ -4,6 +4,7 @@ pub mod plan;
 pub mod routines;
 pub mod rules;
 pub mod session;
+pub mod skills;
 pub mod slots;
 pub mod subagents;
 
@@ -24,6 +25,10 @@ pub use rules::{default_mcp_plugins, McpPlugin, WorkspaceRules};
 pub use session::{
     plan_checkpoint_rewind, ChatSession, Checkpoint, CheckpointKind, MessageNode, RestoreScope,
     RewindReport, Role, SessionError, REWIND_EXTERNAL_SCOPE_NOTE,
+};
+pub use skills::{
+    expand_skill_template, normalize_skill_command, SkillDefinition, SkillError, SkillExpansion,
+    SkillRegistry, SkillScope, RESERVED_SLASH_COMMANDS,
 };
 pub use slots::{
     effective_max_output_tokens, DefaultChatSlot, ModelRef, ModelSlotsConfig,

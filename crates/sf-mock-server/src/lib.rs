@@ -23,7 +23,8 @@ use sf_core::{
     ReasoningEffortSetting, RestoreScope, RewindReport, RoutineArtifact, RoutineCadence,
     build_subagent_batch_report, plan_subagent_tasks, RoutineRegistry, RoutineRun,
     RoutineRunStatus, RoutineSafetyPolicy, SubAgentBatchReport, SubAgentRole, SubAgentRunResult,
-    SubAgentStatus, SubAgentTask, WorkspaceRules,
+    SkillExpansion, SkillRegistry, SkillScope, SubAgentStatus, SubAgentTask,
+    WorkspaceRules,
 };
 use sf_decision::resolve_plan_mode_effort;
 use sf_dictation::pass_a_deterministic;
@@ -39,6 +40,7 @@ use uuid::Uuid;
 pub struct MockServerState {
     pub files: Arc<HashMap<String, Bytes>>,
     pub routines: Arc<Mutex<RoutineRegistry>>,
+    pub skills: Arc<Mutex<SkillRegistry>>,
 }
 
 impl Default for MockServerState {
@@ -56,6 +58,7 @@ impl Default for MockServerState {
         Self {
             files: Arc::new(files),
             routines: Arc::new(Mutex::new(RoutineRegistry::default_seeded(now_ms))),
+            skills: Arc::new(Mutex::new(SkillRegistry::default_seeded())),
         }
     }
 }
@@ -87,6 +90,9 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/diff/apply", post(api_diff_apply))
         .route("/api/subagents/plan", post(api_subagents_plan))
         .route("/api/subagents/run", post(api_subagents_run))
+        .route("/api/skills", get(api_list_skills).post(api_create_skill))
+        .route("/api/skills/{id}", delete(api_delete_skill))
+        .route("/api/skills/expand", post(api_expand_skill))
         .route("/api/workspace/rules", get(api_workspace_rules))
         .layer(cors)
         .with_state(state)
@@ -521,6 +527,88 @@ async fn api_rewind_preview(Json(req): Json<RewindPreviewReq>) -> Json<RewindRep
         req.scope,
         req.checkpoints_after_target,
     ))
+}
+
+#[derive(Deserialize)]
+struct CreateSkillReq {
+    command: String,
+    name: String,
+    #[serde(default)]
+    description: String,
+    #[serde(default = "default_skill_scope")]
+    scope: SkillScope,
+    template: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+fn default_skill_scope() -> SkillScope {
+    SkillScope::Project
+}
+
+async fn api_list_skills(State(state): State<MockServerState>) -> Json<serde_json::Value> {
+    let reg = state.skills.lock().expect("skills mutex");
+    Json(serde_json::json!({ "skills": reg.list() }))
+}
+
+async fn api_create_skill(
+    State(state): State<MockServerState>,
+    Json(req): Json<CreateSkillReq>,
+) -> Response {
+    let mut reg = state.skills.lock().expect("skills mutex");
+    match reg.create_skill(
+        req.command,
+        req.name,
+        req.description,
+        req.scope,
+        req.template,
+        req.tags,
+    ) {
+        Ok(skill) => (StatusCode::CREATED, Json(serde_json::json!({ "skill": skill }))).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_delete_skill(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+) -> Response {
+    let mut reg = state.skills.lock().expect("skills mutex");
+    match reg.delete_skill(&id) {
+        Ok(removed) => Json(serde_json::json!({ "deleted": removed.id })).into_response(),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+struct ExpandSkillReq {
+    input: String,
+}
+
+#[derive(Serialize)]
+struct ExpandSkillResp {
+    matched: bool,
+    expansion: Option<SkillExpansion>,
+}
+
+async fn api_expand_skill(
+    State(state): State<MockServerState>,
+    Json(req): Json<ExpandSkillReq>,
+) -> Json<ExpandSkillResp> {
+    let reg = state.skills.lock().expect("skills mutex");
+    let expansion = reg.expand_input(&req.input);
+    Json(ExpandSkillResp {
+        matched: expansion.is_some(),
+        expansion,
+    })
 }
 
 async fn api_workspace_rules() -> Json<WorkspaceRules> {
@@ -1515,5 +1603,98 @@ mod tests {
             report.total_prompt_tokens + report.total_completion_tokens
         );
         assert!(report.synthesis_markdown.contains("Parallel Sub-Agent Synthesis"));
+    }
+
+    #[tokio::test]
+    async fn custom_skills_crud_and_slash_expansion_end_to_end() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        // 1. Seeded starter skills exist
+        let list: serde_json::Value = client
+            .get(format!("{base_url}/api/skills"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let seeded: Vec<sf_core::SkillDefinition> =
+            serde_json::from_value(list["skills"].clone()).unwrap();
+        assert!(seeded.len() >= 4);
+        assert!(seeded.iter().any(|s| s.command == "/review"));
+
+        // 2. Reserved command is rejected with 400
+        let bad = client
+            .post(format!("{base_url}/api/skills"))
+            .json(&serde_json::json!({
+                "command": "/plan",
+                "name": "Conflict",
+                "description": "Should fail",
+                "scope": "personal",
+                "template": "Do $ARGUMENTS"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+        // 3. Create custom skill and expand with $ARGUMENTS
+        let created_resp = client
+            .post(format!("{base_url}/api/skills"))
+            .json(&serde_json::json!({
+                "command": "sec-audit",
+                "name": "Security Audit",
+                "description": "Check auth and SQL paths",
+                "scope": "project",
+                "template": "Inspect $ARGUMENTS for injection and privilege escalation bugs.",
+                "tags": ["security", "review"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(created_resp.status(), StatusCode::CREATED);
+        let created_json: serde_json::Value = created_resp.json().await.unwrap();
+        let created: sf_core::SkillDefinition =
+            serde_json::from_value(created_json["skill"].clone()).unwrap();
+        assert_eq!(created.command, "/sec-audit");
+
+        let expanded: serde_json::Value = client
+            .post(format!("{base_url}/api/skills/expand"))
+            .json(&serde_json::json!({
+                "input": "/sec-audit crates/sf-core/src/skills.rs"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(expanded["matched"], true);
+        let exp: SkillExpansion =
+            serde_json::from_value(expanded["expansion"].clone()).unwrap();
+        assert_eq!(exp.command, "/sec-audit");
+        assert!(exp
+            .expanded_prompt
+            .contains("crates/sf-core/src/skills.rs"));
+
+        // 4. Delete custom skill and confirm expansion no longer matches
+        let del = client
+            .delete(format!("{base_url}/api/skills/{}", created.id))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del.status(), StatusCode::OK);
+
+        let after_del: serde_json::Value = client
+            .post(format!("{base_url}/api/skills/expand"))
+            .json(&serde_json::json!({ "input": "/sec-audit foo" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(after_del["matched"], false);
     }
 }

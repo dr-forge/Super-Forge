@@ -19,6 +19,9 @@ import {
   RoutineRun,
   RoutineSafetyPolicy,
   ScheduledRoutine,
+  SkillDefinition,
+  SkillExpansion,
+  SkillScope,
   WorkspaceRulesItem,
 } from "../types/domain";
 
@@ -478,4 +481,54 @@ export async function runSubAgents(input: {
   });
   if (!res.ok) throw new Error(`Sub-agent run failed: ${res.status}`);
   return (await res.json()) as SubAgentBatchReport;
+}
+
+export async function fetchSkills(): Promise<SkillDefinition[]> {
+  const res = await fetch(`${MOCK_BASE}/api/skills`);
+  if (!res.ok) throw new Error(`Skills fetch failed: ${res.status}`);
+  const data = await res.json();
+  return (data.skills ?? []) as SkillDefinition[];
+}
+
+export async function createSkill(input: {
+  command: string;
+  name: string;
+  description: string;
+  scope: SkillScope;
+  template: string;
+  tags: string[];
+}): Promise<SkillDefinition> {
+  const res = await fetch(`${MOCK_BASE}/api/skills`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(input),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error || `Create skill failed: ${res.status}`);
+  }
+  const data = await res.json();
+  return data.skill as SkillDefinition;
+}
+
+export async function deleteSkill(id: string): Promise<void> {
+  const res = await fetch(`${MOCK_BASE}/api/skills/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+  if (!res.ok) throw new Error(`Delete skill failed: ${res.status}`);
+}
+
+export async function expandSkillInput(input: string): Promise<SkillExpansion | null> {
+  try {
+    const res = await fetch(`${MOCK_BASE}/api/skills/expand`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ input }),
+    });
+    if (!res.ok) return null;
+    const data = await res.json();
+    return data.matched ? (data.expansion as SkillExpansion) : null;
+  } catch {
+    return null;
+  }
 }

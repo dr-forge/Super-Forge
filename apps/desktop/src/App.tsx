@@ -7,6 +7,7 @@ import { DictationHud } from "./components/DictationHud";
 import { RewindDrawer } from "./components/RewindDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
+import { SkillsView } from "./components/SkillsView";
 import { SettingsModal } from "./components/SettingsModal";
 import {
   ArtifactsGalleryView,
@@ -20,7 +21,11 @@ import {
   fetchHardware,
   fetchMcpPlugins,
   fetchRecommendations,
+  createSkill,
+  deleteSkill,
+  expandSkillInput,
   fetchRoutines,
+  fetchSkills,
   fetchWorkspaceRules,
   parseExecutionPlan,
   planCheckpointRewind,
@@ -58,6 +63,8 @@ import {
   RoutineCadence,
   RoutineSafetyPolicy,
   ScheduledRoutine,
+  SkillDefinition,
+  SkillScope,
   SettingsTab,
   ThemeMode,
   WorkspaceMode,
@@ -169,12 +176,13 @@ function shortDateLabel(): string {
   return new Date().toLocaleDateString([], { month: "short", day: "numeric" });
 }
 
-function makeSession(title = "New chat", branchName = "main", projectId = "proj-sf"): ChatSessionItem {
+function makeSession(title = "New chat", branchName = "main", projectId = "proj-sf", mode: WorkspaceMode = "chat"): ChatSessionItem {
   return {
     id: nextUid("chat"),
     title,
     branchName,
     projectId,
+    mode,
     pinned: false,
     updatedAt: nowLabel(),
     messages: [],
@@ -322,6 +330,8 @@ export function App() {
   const [routines, setRoutines] = useState<ScheduledRoutine[]>([]);
   const [runningRoutineId, setRunningRoutineId] = useState<string | null>(null);
   const [routineError, setRoutineError] = useState<string | null>(null);
+  const [skills, setSkills] = useState<SkillDefinition[]>([]);
+  const [skillError, setSkillError] = useState<string | null>(null);
 
   // Dictation & Live mode
   const [dictationState, setDictationState] = useState<DictationState>("idle");
@@ -403,6 +413,10 @@ export function App() {
       .then((plugins) => setMcpPlugins(plugins))
       .catch(() => {});
 
+    fetchSkills()
+      .then((items) => setSkills(items))
+      .catch(() => {});
+
     fetchWorkspaceRules()
       .then((r) => {
         if (!persisted.rules) setRules(r);
@@ -464,14 +478,14 @@ export function App() {
     (projectIdOverride?: string) => {
       stopActiveStream();
       const targetProjectId = projectIdOverride ?? activeProjectId;
-      const next = makeSession("New chat", "main", targetProjectId);
+      const next = makeSession("New chat", "main", targetProjectId, workspaceMode);
       setSessions((prev) => [next, ...prev]);
       setActiveSessionId(next.id);
       setActiveView("chat");
       setActiveArtifact(null);
       setGatingNotice(null);
     },
-    [activeProjectId, stopActiveStream]
+    [activeProjectId, stopActiveStream, workspaceMode]
   );
 
   const handleDeleteSession = useCallback(
@@ -625,6 +639,7 @@ export function App() {
         branchName,
         parentBranchName: activeSession.branchName,
         projectId: activeSession.projectId,
+        mode: activeSession.mode ?? workspaceMode,
         pinned: false,
         updatedAt: nowLabel(),
         messages: forkedMessages,
@@ -837,6 +852,50 @@ export function App() {
     }
   };
 
+  const handleCreateSkill = async (input: {
+    command: string;
+    name: string;
+    description: string;
+    scope: SkillScope;
+    template: string;
+    tags: string[];
+  }): Promise<boolean> => {
+    setSkillError(null);
+    try {
+      const created = await createSkill(input);
+      setSkills((prev) => [...prev, created]);
+      return true;
+    } catch (err) {
+      setSkillError(err instanceof Error ? err.message : "Failed to save skill");
+      return false;
+    }
+  };
+
+  const handleDeleteSkill = async (id: string) => {
+    setSkillError(null);
+    try {
+      await deleteSkill(id);
+      setSkills((prev) => prev.filter((s) => s.id !== id));
+    } catch (err) {
+      setSkillError(err instanceof Error ? err.message : "Failed to delete skill");
+    }
+  };
+
+  const handleUseSkill = (command: string) => {
+    setInput(`${command} `);
+    setActiveView("chat");
+  };
+
+  const handleSwitchWorkspaceMode = useCallback(
+    (nextMode: WorkspaceMode) => {
+      setWorkspaceMode(nextMode);
+      if (activeSession) {
+        updateActiveSession((s) => ({ ...s, mode: nextMode }));
+      }
+    },
+    [activeSession, updateActiveSession]
+  );
+
   const handleOpenRoutineArtifact = (art: RoutineArtifact) => {
     setActiveArtifact({ title: art.title, code: art.content });
   };
@@ -898,6 +957,10 @@ export function App() {
         setActiveView("scheduled");
         return;
       }
+      if (cmd === "/skills") {
+        setActiveView("skills");
+        return;
+      }
       if (cmd === "/checkpoint") {
         const label = handleCreateCheckpoint();
         appendSystemNote(`Saved ${label}.`);
@@ -925,11 +988,26 @@ export function App() {
       return;
     }
 
+    // Expand custom reusable skills (e.g. /review <args>) via backend
+    let effectiveRawPrompt = rawPrompt;
+    let skillUsed: { command: string; name: string; scope: SkillScope } | undefined;
+    if (rawPrompt.startsWith("/")) {
+      const expanded = await expandSkillInput(rawPrompt);
+      if (expanded) {
+        effectiveRawPrompt = expanded.expanded_prompt;
+        skillUsed = {
+          command: expanded.command,
+          name: expanded.skill_name,
+          scope: expanded.scope,
+        };
+      }
+    }
+
     const contextPrefix =
       attachedFiles.length > 0
         ? `[Context: ${attachedFiles.map((f) => `@${f}`).join(", ")}]\n`
         : "";
-    const prompt = `${contextPrefix}${rawPrompt}`;
+    const prompt = `${contextPrefix}${effectiveRawPrompt}`;
     setAttachedFiles([]);
 
     const targetSessionId = activeSession.id;
@@ -937,6 +1015,7 @@ export function App() {
       id: nextUid("u"),
       role: "user",
       content: prompt,
+      skillUsed,
       timestamp: nowLabel(),
     };
 
@@ -1338,7 +1417,7 @@ export function App() {
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
         workspaceMode={workspaceMode}
-        onChangeWorkspaceMode={setWorkspaceMode}
+        onChangeWorkspaceMode={handleSwitchWorkspaceMode}
         activeView={activeView}
         onSelectView={(v) => setActiveView(v)}
         sessions={sessions}
@@ -1349,11 +1428,13 @@ export function App() {
         projectActivity={projectActivity}
         routineCount={routines.filter((r) => r.enabled).length}
         artifactCount={artifacts.length}
+        skillCount={skills.length}
         onNewChat={handleNewChat}
         onSelectSession={(id) => {
           setActiveSessionId(id);
           const target = sessions.find((s) => s.id === id);
           if (target?.projectId) setActiveProjectId(target.projectId);
+          if (target?.mode) setWorkspaceMode(target.mode);
           setActiveView("chat");
           setActiveArtifact(null);
           setRewindNotice(null);
@@ -1409,6 +1490,16 @@ export function App() {
                 End Live
               </button>
             </div>
+          )}
+
+          {activeView === "skills" && (
+            <SkillsView
+              skills={skills}
+              errorMsg={skillError}
+              onCreateSkill={handleCreateSkill}
+              onDeleteSkill={handleDeleteSkill}
+              onUseSkill={handleUseSkill}
+            />
           )}
 
           {activeView === "scheduled" && (
@@ -1500,6 +1591,7 @@ export function App() {
                 onTriggerDictation={handleTriggerDictation}
                 liveSessionActive={liveSessionActive}
                 onTriggerLiveMode={handleTriggerLiveMode}
+                skills={skills}
               />
 
               {/* Recent Artifacts strip directly below composer bar */}
@@ -1562,11 +1654,11 @@ export function App() {
                   })()}
                   <button
                     type="button"
-                    className="chat-mode-tag"
+                    className={`chat-mode-tag mode-${workspaceMode}`}
                     onClick={() =>
-                      setWorkspaceMode((m) => (m === "chat" ? "code" : "chat"))
+                      handleSwitchWorkspaceMode(workspaceMode === "chat" ? "code" : "chat")
                     }
-                    title="Switch between Chat and Code mode without leaving this thread"
+                    title="Switch between Regular Chat and Code · Local Workspace mode without leaving this thread"
                     data-testid="chat-mode-toggle"
                   >
                     {workspaceMode === "code" ? "Code" : "Chat"}
@@ -1650,6 +1742,15 @@ export function App() {
                           <span className="message-role">
                             {msg.role === "user" ? "You" : "Super Forge"}
                           </span>
+                          {msg.skillUsed && (
+                            <span
+                              className="message-skill-pill"
+                              data-testid="message-skill-badge"
+                              title={`Expanded from ${msg.skillUsed.scope} skill ${msg.skillUsed.command}`}
+                            >
+                              Skill {msg.skillUsed.command}
+                            </span>
+                          )}
                           {msg.routedVia && (
                             <span className="message-tag">{msg.routedVia}</span>
                           )}

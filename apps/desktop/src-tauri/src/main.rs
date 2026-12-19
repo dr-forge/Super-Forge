@@ -10,7 +10,7 @@ use sf_core::{
     plan_checkpoint_rewind as core_plan_checkpoint_rewind, ArtifactDiff, CapabilityGate, ExecutionPlan, HunkDecision,
     FeatureKind, GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting,
     plan_subagent_tasks, RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy,
-    ScheduledRoutine, SubAgentRole, SubAgentTask,
+    ScheduledRoutine, SkillDefinition, SkillExpansion, SkillRegistry, SubAgentRole, SubAgentTask,
 };
 use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
 use sf_dictation::pass_a_deterministic;
@@ -127,6 +127,16 @@ fn plan_subagent_batch(
     plan_subagent_tasks(&goal, project_name.as_deref().unwrap_or("super-forge"), &roles)
 }
 
+#[tauri::command]
+fn list_default_skills() -> Vec<SkillDefinition> {
+    SkillRegistry::default_seeded().list().to_vec()
+}
+
+#[tauri::command]
+fn expand_skill_command(input: String) -> Option<SkillExpansion> {
+    SkillRegistry::default_seeded().expand_input(&input)
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -143,7 +153,9 @@ fn main() {
             parse_execution_plan,
             compute_artifact_diff,
             apply_artifact_diff_hunks,
-            plan_subagent_batch
+            plan_subagent_batch,
+            list_default_skills,
+            expand_skill_command
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

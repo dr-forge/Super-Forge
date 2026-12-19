@@ -1,6 +1,6 @@
 export type ThemeMode = "dark" | "light";
 export type WorkspaceMode = "chat" | "code";
-export type ActiveView = "chat" | "projects" | "artifacts" | "scheduled" | "plugins";
+export type ActiveView = "chat" | "projects" | "artifacts" | "scheduled" | "skills" | "plugins";
 export type ReasoningEffort = "low" | "medium" | "high" | "extra_high";
 export type ReasoningEffortSetting = "auto" | ReasoningEffort;
 
@@ -136,6 +136,7 @@ export interface ChatMessageItem {
   persistentMode?: boolean;
   planMode?: boolean;
   plan?: ExecutionPlan;
+  skillUsed?: { command: string; name: string; scope: SkillScope };
   maxTokensBudget?: number;
   artifactCode?: string;
   artifactTitle?: string;
@@ -173,6 +174,7 @@ export interface ChatSessionItem {
   parentBranchName?: string;
   pinned?: boolean;
   projectId?: string;
+  mode?: WorkspaceMode;
   updatedAt: string;
   messages: ChatMessageItem[];
   checkpoints: ChatCheckpoint[];
@@ -317,4 +319,26 @@ export interface ProjectActivitySummary {
   runningThreads: number;
   pendingPlans: number;
   totalThreads: number;
+}
+
+export type SkillScope = "personal" | "project";
+
+export interface SkillDefinition {
+  id: string;
+  command: string;
+  name: string;
+  description: string;
+  scope: SkillScope;
+  template: string;
+  tags: string[];
+  built_in: boolean;
+}
+
+export interface SkillExpansion {
+  skill_id: string;
+  command: string;
+  skill_name: string;
+  scope: SkillScope;
+  expanded_prompt: string;
+  arguments_used: string;
 }
