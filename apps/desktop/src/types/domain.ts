@@ -20,6 +20,7 @@ export const BASE_MAX_OUTPUT_TOKENS: Record<ReasoningEffort, number> = {
 };
 
 export const DEFAULT_BASE_MAX_OUTPUT_TOKENS = 4096;
+export const DEFAULT_CONTEXT_WINDOW_TOKENS = 128000;
 
 export function effectiveMaxOutputTokens(
   effort: ReasoningEffortSetting,
@@ -123,10 +124,26 @@ export interface ChatMessageItem {
   timestamp: string;
 }
 
+export type CheckpointKind = "manual" | "auto_before_prompt";
+export type RestoreScope = "conversation_only" | "conversation_and_artifacts";
+
+export interface RewindReport {
+  checkpoint_label: string;
+  scope: RestoreScope;
+  restored_message_count: number;
+  removed_message_count: number;
+  pruned_checkpoint_count: number;
+  restores_artifact: boolean;
+  external_scope_note: string;
+}
+
 export interface ChatCheckpoint {
   id: string;
   label: string;
+  kind?: CheckpointKind;
+  preview?: string;
   messageCount: number;
+  artifactSnapshot?: { title: string; code: string } | null;
   timestamp: string;
 }
 

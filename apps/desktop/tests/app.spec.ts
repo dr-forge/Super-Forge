@@ -319,4 +319,107 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
       "Persistent Mode disabled"
     );
   });
+
+  test("8. Interactive Rewind Timeline auto-checkpoints prompts, discloses scope, prunes later checkpoints, and /clear resets checkpoints", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    // Send turn 1 -> creates auto-checkpoint #1 ("Before prompt #1", 0 msgs)
+    await page.getByTestId("prompt-input").fill("First architecture question");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    // Send turn 2 -> creates auto-checkpoint #2 ("Before prompt #2", 2 msgs)
+    await page.getByTestId("prompt-input").fill("Second refactor question");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(2, { timeout: 5000 });
+
+    // Save a manual checkpoint at 4 msgs
+    await page.getByTestId("checkpoint-btn").click();
+    await expect(page.getByTestId("rewind-open-btn")).toContainText("Rewind (3)");
+
+    // Open Rewind Timeline Drawer
+    await page.getByTestId("rewind-open-btn").click();
+    await expect(page.getByTestId("rewind-drawer")).toBeVisible();
+    await expect(page.getByTestId("rewind-scope-notice")).toContainText(
+      "External shell commands and filesystem edits are not reverted"
+    );
+    await expect(page.getByTestId("rewind-checkpoint-item")).toHaveCount(3);
+
+    // Switch scope to Conversation only, then back to Conversation + Artifact
+    await page.getByTestId("rewind-scope-conversation").click();
+    await expect(page.getByTestId("rewind-scope-notice")).toContainText("leaves active artifact untouched");
+    await page.getByTestId("rewind-scope-both").click();
+
+    // Rewind to the middle checkpoint ("Before prompt #2", 2 msgs) — item index 1 in reverse order
+    const middleItem = page.getByTestId("rewind-checkpoint-item").nth(1);
+    await expect(middleItem).toContainText("Before prompt #2");
+    await middleItem.getByRole("button", { name: "Rewind here" }).click();
+
+    // Drawer closes, messages restored to 2 (1 user + 1 assistant), later manual checkpoint pruned -> Rewind (2)
+    await expect(page.getByTestId("rewind-drawer")).toHaveCount(0);
+    await expect(page.getByTestId("message-user")).toHaveCount(1);
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1);
+    await expect(page.getByTestId("rewind-open-btn")).toContainText("Rewind (2)");
+    await expect(page.getByTestId("rewind-status-banner")).toContainText(
+      'Rewound to "Before prompt #2"'
+    );
+
+    // Regression check: /clear wipes both messages and checkpoints (no dangling checkpoints)
+    await page.getByTestId("prompt-input").fill("/clear");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("home-center")).toBeVisible();
+
+    await page.getByTestId("prompt-input").fill("/rewind");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("rewind-drawer")).toBeVisible();
+    await expect(page.getByTestId("rewind-checkpoint-item")).toHaveCount(0);
+  });
+
+  test("9. Live context window meter, /compact recap, and session project sync preserve effort & persistent mode", async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+
+    // Configure High effort + Persistent Mode and project sf-core
+    await page.getByTestId("effort-selector").selectOption("high");
+    await page.getByTestId("persistent-toggle").click();
+    await page.getByTestId("project-selector").selectOption("proj-core");
+
+    await page.getByTestId("prompt-input").fill("Audit sf-core crate structure");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    // Live context window meter visible in active chat header
+    await expect(page.getByTestId("context-budget-pill")).toContainText("% ctx");
+
+    // /compact summarizes thread while preserving effort, persistent mode, and project scope
+    await page.getByTestId("prompt-input").fill("/compact");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1);
+    await expect(page.getByTestId("message-assistant").first()).toContainText(
+      "Compacted 2 messages into a context recap"
+    );
+    await expect(page.getByTestId("effort-selector")).toHaveValue("high");
+    await expect(page.getByTestId("persistent-toggle")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("chat-project-pill")).toContainText("sf-core");
+
+    // Start a new chat in a different project (apps/desktop) — effort & persistent must NOT reset
+    await page.getByTestId("new-chat-btn").click();
+    await expect(page.getByTestId("effort-selector")).toHaveValue("high");
+    await expect(page.getByTestId("persistent-toggle")).toHaveAttribute("aria-pressed", "true");
+    await page.getByTestId("project-selector").selectOption("proj-desktop");
+    await page.getByTestId("prompt-input").fill("Check desktop bundle");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("chat-project-pill")).toContainText("apps/desktop");
+
+    // Switch back to the first chat in sidebar -> below-composer project selector syncs to proj-core
+    await page.getByRole("button", { name: "Audit sf-core crate structure", exact: true }).click();
+    await expect(page.getByTestId("chat-project-pill")).toContainText("sf-core");
+    await expect(page.getByTestId("project-selector")).toHaveValue("proj-core");
+  });
 });
+

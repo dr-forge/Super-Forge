@@ -6,6 +6,8 @@ import {
   ReasoningEffort,
   ReasoningEffortSetting,
   Recommendation,
+  RestoreScope,
+  RewindReport,
   RoutineCadence,
   RoutineRun,
   RoutineSafetyPolicy,
@@ -314,4 +316,36 @@ export async function cleanupDictationPassA(raw: string): Promise<string> {
   if (!res.ok) throw new Error(`Dictation cleanup failed: ${res.status}`);
   const data = await res.json();
   return data.cleaned as string;
+}
+
+export async function planCheckpointRewind(input: {
+  current_message_count: number;
+  target_message_count: number;
+  checkpoint_label: string;
+  scope: RestoreScope;
+  checkpoints_after_target: number;
+}): Promise<RewindReport> {
+  try {
+    const res = await fetch(`${MOCK_BASE}/api/sessions/rewind-preview`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    });
+    if (res.ok) {
+      return (await res.json()) as RewindReport;
+    }
+  } catch {
+    // Fallback to deterministic local computation when offline
+  }
+  const clampedTarget = Math.min(input.target_message_count, input.current_message_count);
+  return {
+    checkpoint_label: input.checkpoint_label,
+    scope: input.scope,
+    restored_message_count: clampedTarget,
+    removed_message_count: Math.max(0, input.current_message_count - clampedTarget),
+    pruned_checkpoint_count: input.checkpoints_after_target,
+    restores_artifact: input.scope === "conversation_and_artifacts",
+    external_scope_note:
+      "Restores conversation state (and active artifact snapshot when selected). External shell commands and filesystem edits are not reverted.",
+  };
 }

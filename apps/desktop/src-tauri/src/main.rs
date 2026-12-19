@@ -5,9 +5,10 @@ use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sf_core::{
-    effective_max_output_tokens, evaluate_routine_prompt_safety, CapabilityGate, FeatureKind,
-    GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting, RoutineRegistry,
-    RoutineSafetyPolicy, ScheduledRoutine,
+    effective_max_output_tokens, evaluate_routine_prompt_safety,
+    plan_checkpoint_rewind as core_plan_checkpoint_rewind, CapabilityGate, FeatureKind,
+    GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting, RestoreScope,
+    RewindReport, RoutineRegistry, RoutineSafetyPolicy, ScheduledRoutine,
 };
 use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
 use sf_dictation::pass_a_deterministic;
@@ -79,6 +80,23 @@ fn resolve_token_budget(
     effective_max_output_tokens(base, persistent_mode)
 }
 
+#[tauri::command]
+fn plan_checkpoint_rewind(
+    current_message_count: usize,
+    target_message_count: usize,
+    checkpoint_label: String,
+    scope: RestoreScope,
+    checkpoints_after_target: usize,
+) -> RewindReport {
+    core_plan_checkpoint_rewind(
+        current_message_count,
+        target_message_count,
+        checkpoint_label,
+        scope,
+        checkpoints_after_target,
+    )
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -90,7 +108,8 @@ fn main() {
             get_default_routines,
             check_routine_safety,
             resolve_reasoning_effort,
-            resolve_token_budget
+            resolve_token_budget,
+            plan_checkpoint_rewind
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");
