@@ -28,7 +28,8 @@ use sf_core::{
     run_simulated_comparison, ComparisonSimOptions, ModelComparisonReport, compact_context,
     compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
     ContextBudgetRequest, PromptQueue, PromptQueueSnapshot, QueueError, QueuedPrompt,
-    RecordUsageInput, UsageError, UsageLedger, UsageSummary,
+    RecordUsageInput, UsageError, UsageLedger, UsageSummary, export_transcript, search_transcripts,
+    TranscriptExport, TranscriptExportRequest, TranscriptSearchRequest, TranscriptSearchResult,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
@@ -129,6 +130,8 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/usage/record", post(api_usage_record))
         .route("/api/usage/budget", post(api_usage_budget))
         .route("/api/usage/export.csv", get(api_usage_export_csv))
+        .route("/api/transcripts/search", post(api_transcript_search))
+        .route("/api/transcripts/export", post(api_transcript_export))
         .layer(cors)
         .with_state(state)
 }
@@ -1144,6 +1147,24 @@ type ApiError = (StatusCode, Json<serde_json::Value>);
 
 fn context_bad_request(msg: String) -> ApiError {
     (StatusCode::BAD_REQUEST, Json(serde_json::json!({ "error": msg })))
+}
+
+/// Cross-chat transcript search returning per-message hits with snippets.
+async fn api_transcript_search(
+    Json(req): Json<TranscriptSearchRequest>,
+) -> Result<Json<TranscriptSearchResult>, ApiError> {
+    search_transcripts(&req)
+        .map(Json)
+        .map_err(|e| context_bad_request(e.to_string()))
+}
+
+/// Portable Markdown / JSON transcript export of the active branch or all branches.
+async fn api_transcript_export(
+    Json(req): Json<TranscriptExportRequest>,
+) -> Result<Json<TranscriptExport>, ApiError> {
+    export_transcript(&req)
+        .map(Json)
+        .map_err(|e| context_bad_request(e.to_string()))
 }
 
 /// Live context window budget: startup rules & memory vs user/assistant turns.
@@ -2579,4 +2600,49 @@ mod tests {
         assert_eq!(cleared.total_events, 0);
     }
 
+    #[tokio::test]
+    async fn transcript_search_and_export_endpoints_scope_branches_and_400_on_invalid_input() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+        let messages = serde_json::json!([
+            { "id": "u1", "parent_id": null, "role": "user", "content": "Find the Zephyr bug", "created_at_ms": 1 },
+            { "id": "a1", "parent_id": "u1", "role": "assistant", "content": "Zephyr fixed", "created_at_ms": 2 },
+            { "id": "u2", "parent_id": "u1", "role": "user", "content": "zephyr sibling branch", "created_at_ms": 3 }
+        ]);
+        let sessions = serde_json::json!([{ "id": "s1", "title": "Z", "messages": messages, "active_head_id": "a1" }]);
+
+        let search: serde_json::Value = client
+            .post(format!("{base_url}/api/transcripts/search"))
+            .json(&serde_json::json!({ "query": "zephyr", "sessions": sessions }))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(search["total_hits"], 2);
+
+        let all: serde_json::Value = client
+            .post(format!("{base_url}/api/transcripts/search"))
+            .json(&serde_json::json!({ "query": "zephyr", "include_inactive_branches": true, "sessions": sessions }))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(all["total_hits"], 3);
+
+        let empty = client
+            .post(format!("{base_url}/api/transcripts/search"))
+            .json(&serde_json::json!({ "query": "  ", "sessions": [] }))
+            .send().await.unwrap();
+        assert_eq!(empty.status(), 400);
+
+        let export = client
+            .post(format!("{base_url}/api/transcripts/export"))
+            .json(&serde_json::json!({ "title": "Z chat", "messages": messages, "active_head_id": "a1" }))
+            .send().await.unwrap();
+        assert_eq!(export.status(), 200);
+        let export: serde_json::Value = export.json().await.unwrap();
+        assert_eq!(export["filename"], "super-forge-z-chat.md");
+        assert_eq!(export["message_count"], 2);
+        assert!(!export["content"].as_str().unwrap().contains("sibling branch"));
+
+        let empty_export = client
+            .post(format!("{base_url}/api/transcripts/export"))
+            .json(&serde_json::json!({ "title": "Empty", "messages": [] }))
+            .send().await.unwrap();
+        assert_eq!(empty_export.status(), 400);
+    }
 }

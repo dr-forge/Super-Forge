@@ -29,6 +29,8 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/run", description: "Open Sandboxed Command Runner & Safety Gate (/run <cmd>)" },
   { command: "/queue", description: "Queue a follow-up prompt, or pause/resume/clear (/queue <text>)" },
   { command: "/usage", description: "Open transparent Usage, Token & Cost Ledger with daily budget alerts" },
+  { command: "/find", description: "Find messages across chats and jump to the match (/find <text>)" },
+  { command: "/export", description: "Export this chat transcript as Markdown or JSON" },
   { command: "/settings", description: "Open Settings" },
 ];
 

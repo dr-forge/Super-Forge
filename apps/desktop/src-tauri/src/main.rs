@@ -16,6 +16,8 @@ use sf_core::{
     ModelComparisonReport, SkillExpansion, SkillRegistry, SubAgentRole, SubAgentTask,
     compact_context, compute_context_budget as core_compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
     ContextBudgetRequest, RecordUsageInput, UsageLedger, UsageSource, UsageSummary,
+    export_transcript, search_transcripts, TranscriptExport, TranscriptExportRequest,
+    TranscriptSearchRequest, TranscriptSearchResult,
 };
 use sf_decision::{
     assess_command_safety, resolve_reasoning_effort as decide_reasoning_effort,
@@ -192,6 +194,20 @@ fn compute_context_budget(request: ContextBudgetRequest) -> Result<ContextBudget
 #[tauri::command]
 fn compact_conversation_context(request: CompactionRequest) -> Result<CompactionResult, String> {
     compact_context(&request).map_err(|e| e.to_string())
+}
+
+/// Cross-chat transcript search returning per-message hits with snippets.
+#[tauri::command]
+fn search_chat_transcripts(
+    request: TranscriptSearchRequest,
+) -> Result<TranscriptSearchResult, String> {
+    search_transcripts(&request).map_err(|e| e.to_string())
+}
+
+/// Portable Markdown / JSON transcript export of the active branch or all branches.
+#[tauri::command]
+fn export_chat_transcript(request: TranscriptExportRequest) -> Result<TranscriptExport, String> {
+    export_transcript(&request).map_err(|e| e.to_string())
 }
 
 /// Decision-Model command safety review returning structured risk level, categories, and policy action.
@@ -477,7 +493,9 @@ fn main() {
             record_usage_event,
             update_usage_budget,
             clear_usage_ledger,
-            export_usage_csv
+            export_usage_csv,
+            search_chat_transcripts,
+            export_chat_transcript
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

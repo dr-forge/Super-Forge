@@ -10,6 +10,7 @@ pub mod session;
 pub mod skills;
 pub mod slots;
 pub mod subagents;
+pub mod transcript;
 pub mod usage;
 
 pub use compare::{
@@ -66,4 +67,10 @@ pub use usage::{
     estimate_cost_usd, pricing_for_model, BudgetStatus, ModelPricing, ModelUsageBreakdown,
     RecordUsageInput, SourceUsageBreakdown, UsageBudgetConfig, UsageError, UsageEvent,
     UsageLedger, UsageSource, UsageSummary, DEFAULT_BUDGET_WARN_PERCENT, DEFAULT_DAILY_BUDGET_USD,
+};
+
+pub use transcript::{
+    export_transcript, search_transcripts, TranscriptError, TranscriptExport,
+    TranscriptExportFormat, TranscriptExportRequest, TranscriptExportScope, TranscriptMessage,
+    TranscriptSearchHit, TranscriptSearchRequest, TranscriptSearchResult, TranscriptSession,
 };

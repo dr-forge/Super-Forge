@@ -9,6 +9,7 @@ import { ContextCompactDrawer } from "./components/ContextCompactDrawer";
 import { CommandTerminalDrawer } from "./components/CommandTerminalDrawer";
 import { RewindDrawer } from "./components/RewindDrawer";
 import { UsageLedgerDrawer } from "./components/UsageLedgerDrawer";
+import { TranscriptDrawer, TranscriptDrawerTab } from "./components/TranscriptDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -82,6 +83,8 @@ import {
   ModelComparisonCandidate,
   PromptQueueSnapshot,
   UsageSummary,
+  TranscriptMessage,
+  TranscriptSearchHit,
   ChatCheckpoint,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   AutoCompactThreshold,
@@ -457,6 +460,10 @@ export function App() {
 
   // Usage & Cost Ledger drawer + live summary
   const [usageDrawerOpen, setUsageDrawerOpen] = useState(false);
+  const [transcriptOpen, setTranscriptOpen] = useState(false);
+  const [transcriptTab, setTranscriptTab] = useState<TranscriptDrawerTab>("find");
+  const [transcriptQuery, setTranscriptQuery] = useState("");
+  const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
 
   // Quick Search / Command Palette (Ctrl+K / Ctrl+P / Sidebar Search)
@@ -501,6 +508,7 @@ export function App() {
         persistentMode,
         rules,
         autoCompactThreshold,
+        planMode,
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
@@ -518,6 +526,7 @@ export function App() {
     persistentMode,
     rules,
     autoCompactThreshold,
+    planMode,
   ]);
 
   useEffect(() => {
@@ -749,6 +758,81 @@ export function App() {
   }, []);
 
   const closeContextDrawer = useCallback(() => setContextDrawerOpen(false), []);
+
+  const openTranscriptDrawer = useCallback((tab: TranscriptDrawerTab, query = "") => {
+    setTranscriptTab(tab);
+    setTranscriptQuery(query);
+    setTranscriptOpen(true);
+  }, []);
+  const closeTranscriptDrawer = useCallback(() => setTranscriptOpen(false), []);
+
+  const transcriptSessions = useMemo(
+    () =>
+      sessions.map((s) => ({
+        id: s.id,
+        title: s.title,
+        temporary: s.temporary,
+        active_head_id: s.activeHeadId ?? null,
+        messages: s.messages.map(
+          (m): TranscriptMessage => ({
+            id: m.id,
+            parent_id: m.parentId ?? null,
+            role: m.role,
+            content: m.content,
+            model_used: m.modelUsed ?? null,
+            timestamp: m.timestamp ?? null,
+            created_at_ms: m.createdAtMs ?? null,
+          })
+        ),
+      })),
+    [sessions]
+  );
+
+  // Jump to a search hit: open its chat, switch to the hit's branch when it lives on an
+  // inactive sibling, then scroll to and highlight the exact message.
+  const handleTranscriptJump = useCallback(
+    (hit: TranscriptSearchHit) => {
+      const target = sessions.find((s) => s.id === hit.session_id);
+      if (!target) return;
+      setActiveSessionId(target.id);
+      if (target.projectId) setActiveProjectId(target.projectId);
+      setActiveView("chat");
+      if (!hit.on_active_branch) {
+        // Restore that sibling branch's latest leaf so the hit and its follow-ups are visible.
+        let leaf = hit.message_id;
+        const seen = new Set<string>([leaf]);
+        for (;;) {
+          const children = target.messages.filter((m) => m.parentId === leaf && !seen.has(m.id));
+          if (children.length === 0) break;
+          const next = children.reduce((best, m) =>
+            (m.createdAtMs ?? 0) >= (best.createdAtMs ?? 0) ? m : best
+          );
+          leaf = next.id;
+          seen.add(leaf);
+        }
+        setSessions((prev) =>
+          prev.map((s) => (s.id === target.id ? { ...s, activeHeadId: leaf } : s))
+        );
+      }
+      setHighlightedMessageId(hit.message_id);
+      setTranscriptOpen(false);
+    },
+    [sessions]
+  );
+
+  useEffect(() => {
+    if (!highlightedMessageId) return;
+    const timer = window.setTimeout(() => {
+      document
+        .querySelector(`[data-node-id="${CSS.escape(highlightedMessageId)}"]`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 60);
+    const clear = window.setTimeout(() => setHighlightedMessageId(null), 4000);
+    return () => {
+      window.clearTimeout(timer);
+      window.clearTimeout(clear);
+    };
+  }, [highlightedMessageId, activeSessionId]);
 
   // Replaces the active branch with the compacted summary + kept recent messages, saving the
   // pre-compaction tree so it can be restored in one click. Inactive sibling branches are kept.
@@ -1314,6 +1398,14 @@ export function App() {
         setAttachedFiles([]);
         return;
       }
+      if (cmd === "/find") {
+        openTranscriptDrawer("find", rawPrompt.slice(cmd.length).trim());
+        return;
+      }
+      if (cmd === "/export") {
+        openTranscriptDrawer("export");
+        return;
+      }
     }
 
     // Polite capability gate if Auto-Delegate is selected without a Decision Model
@@ -1812,6 +1904,9 @@ export function App() {
       if ((e.ctrlKey || e.metaKey) && (e.key.toLowerCase() === "k" || e.key.toLowerCase() === "p")) {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        openTranscriptDrawer("find");
       } else if (e.key === "Escape" && dictationState !== "idle") {
         cancelDictation();
       }
@@ -1840,6 +1935,8 @@ export function App() {
       { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", onRun: () => setPlanMode((v) => !v) },
       { id: "compact", label: "Compact context (/compact)", section: "Chat", onRun: () => openContextDrawer() },
       { id: "usage-ledger", label: "Open Usage & Cost Ledger (/usage)", section: "Chat", onRun: () => setUsageDrawerOpen(true) },
+      { id: "transcript-find", label: "Find in chats (/find)", section: "Chat", onRun: () => openTranscriptDrawer("find") },
+      { id: "transcript-export", label: "Export chat transcript (/export)", section: "Chat", onRun: () => openTranscriptDrawer("export") },
       { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
@@ -2449,9 +2546,12 @@ export function App() {
                     return (
                     <React.Fragment key={msg.id}>
                     <article
-                      className={"message-row " + msg.role}
+                      className={
+                        "message-row " + msg.role + (highlightedMessageId === msg.id ? " search-hit" : "")
+                      }
                       data-testid={"message-" + msg.role}
                       data-node-id={msg.id}
+                      data-search-hit={highlightedMessageId === msg.id ? "true" : undefined}
                     >
                       <div className="message-bubble">
                         <div className="message-meta">
@@ -2812,6 +2912,16 @@ export function App() {
         activeSessionTitle={activeSession?.title ?? "Current Chat"}
         onSummaryChange={(ws) => setUsageSummary(ws)}
         onClose={() => setUsageDrawerOpen(false)}
+      />
+
+      <TranscriptDrawer
+        open={transcriptOpen}
+        initialTab={transcriptTab}
+        initialQuery={transcriptQuery}
+        sessions={transcriptSessions}
+        activeSessionId={activeSession?.id ?? ""}
+        onJump={handleTranscriptJump}
+        onClose={closeTranscriptDrawer}
       />
 
       <RewindDrawer

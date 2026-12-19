@@ -544,3 +544,57 @@ export interface UsageSummary {
   by_source: SourceUsageBreakdown[];
   recent_events: UsageEvent[];
 }
+
+// Transcript search & export (/find, /export)
+export interface TranscriptMessage {
+  id: string;
+  parent_id: string | null;
+  role: string;
+  content: string;
+  model_used?: string | null;
+  timestamp?: string | null;
+  created_at_ms?: number | null;
+}
+
+export interface TranscriptSession {
+  id: string;
+  title: string;
+  messages: TranscriptMessage[];
+  active_head_id: string | null;
+}
+
+export interface TranscriptSearchHit {
+  session_id: string;
+  session_title: string;
+  message_id: string;
+  message_index: number;
+  role: string;
+  on_active_branch: boolean;
+  occurrences: number;
+  snippet: string;
+}
+
+export interface TranscriptSearchResult {
+  query: string;
+  total_hits: number;
+  total_occurrences: number;
+  sessions_matched: number;
+  truncated: boolean;
+  hits: TranscriptSearchHit[];
+}
+
+export type TranscriptExportFormat = "markdown" | "json";
+export type TranscriptExportScope = "active_branch" | "all_branches";
+
+export interface TranscriptExport {
+  filename: string;
+  mime_type: string;
+  format: TranscriptExportFormat;
+  scope: TranscriptExportScope;
+  content: string;
+  byte_size: number;
+  message_count: number;
+  user_message_count: number;
+  assistant_message_count: number;
+  estimated_tokens: number;
+}
