@@ -12,6 +12,8 @@ use sf_core::{
     plan_subagent_tasks, session_from_nodes, BranchAction, BranchView, MessageNode, RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy,
     ScheduledRoutine, SkillDefinition, run_simulated_comparison, ComparisonSimOptions,
     ModelComparisonReport, SkillExpansion, SkillRegistry, SubAgentRole, SubAgentTask,
+    compact_context, compute_context_budget as core_compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
+    ContextBudgetRequest,
 };
 use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
 use sf_dictation::pass_a_deterministic;
@@ -174,6 +176,18 @@ fn compare_models(
     .map_err(|e| e.to_string())
 }
 
+/// Live context window budget (startup rules & memory vs user/assistant turns).
+#[tauri::command]
+fn compute_context_budget(request: ContextBudgetRequest) -> Result<ContextBudget, String> {
+    core_compute_context_budget(&request).map_err(|e| e.to_string())
+}
+
+/// Deterministic on-demand context compaction (/compact) keeping recent messages verbatim.
+#[tauri::command]
+fn compact_conversation_context(request: CompactionRequest) -> Result<CompactionResult, String> {
+    compact_context(&request).map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -194,7 +208,9 @@ fn main() {
             list_default_skills,
             expand_skill_command,
             resolve_conversation_branch,
-            compare_models
+            compare_models,
+            compute_context_budget,
+            compact_conversation_context
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

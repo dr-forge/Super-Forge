@@ -396,13 +396,13 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     // Live context window meter visible in active chat header
     await expect(page.getByTestId("context-budget-pill")).toContainText("% ctx");
 
-    // /compact summarizes thread while preserving effort, persistent mode, and project scope
+    // /compact opens Context & Compaction; effort, persistent mode, and project scope are preserved
     await page.getByTestId("prompt-input").fill("/compact");
     await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("context-compact-drawer")).toBeVisible();
+    await page.getByTestId("close-context-btn").click();
+    await expect(page.getByTestId("context-compact-drawer")).toHaveCount(0);
     await expect(page.getByTestId("message-assistant")).toHaveCount(1);
-    await expect(page.getByTestId("message-assistant").first()).toContainText(
-      "Compacted 2 messages into a context recap"
-    );
     await expect(page.getByTestId("effort-selector")).toHaveValue("high");
     await expect(page.getByTestId("persistent-toggle")).toHaveAttribute("aria-pressed", "true");
     await expect(page.getByTestId("chat-project-pill")).toContainText("sf-core");
@@ -967,5 +967,143 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.unroute("**/api/dictation/cleanup");
     await page.getByTestId("mic-btn").click();
     await expect(page.getByTestId("prompt-input")).toHaveValue(/Super Forge/i, { timeout: 5000 });
+  });
+
+  const pillTokens = async (page: import("@playwright/test").Page) => {
+    const text = (await page.getByTestId("context-budget-pill").textContent()) ?? "";
+    return Number((text.match(/^\s*([\d,]+)/)?.[1] ?? "NaN").replace(/,/g, ""));
+  };
+
+  const sendPrompt = async (page: import("@playwright/test").Page, prompt: string, expectedAssistantCount: number) => {
+    await page.getByTestId("prompt-input").fill(prompt);
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(expectedAssistantCount, { timeout: 8000 });
+    // Streaming finished once the reply carries its completion telemetry pill.
+    await expect(
+      page.getByTestId("message-assistant").nth(expectedAssistantCount - 1).getByTestId("message-telemetry-pill")
+    ).toBeVisible({ timeout: 8000 });
+  };
+
+  test("Context budget pill regression: usage is scoped to the active chat, not cumulative across chats", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+    // Workspace rules load asynchronously; wait so the startup overhead is stable before measuring.
+    await page.waitForResponse((r) => r.url().includes("/api/workspace/rules"));
+    const longA = "Audit the sf-core session tree, branch resolution, and checkpoint rewind semantics in detail. ".repeat(12);
+    await sendPrompt(page, longA, 1);
+    await sendPrompt(page, "Follow up on the audit.", 2);
+    await sendPrompt(page, "Summarize the audit findings.", 3);
+    await expect(page.getByTestId("context-budget-pill")).toBeVisible();
+    const chatATokens = await pillTokens(page);
+    expect(chatATokens).toBeGreaterThan(200);
+
+    // A fresh chat with one tiny turn must not inherit chat A's usage.
+    await page.getByTestId("new-chat-btn").click();
+    await sendPrompt(page, "Hi", 1);
+    await expect(page.getByTestId("context-budget-pill")).toBeVisible();
+    const chatBTokens = await pillTokens(page);
+    // Before the fix the pill showed the app-wide cumulative usage (~293 here) instead of chat B's own.
+    expect(chatBTokens).toBeLessThan(150);
+    expect(chatBTokens).toBeLessThan(chatATokens / 2);
+
+    // Switching back to chat A restores chat A's own budget.
+    await page.getByRole("button", { name: /^Audit the sf-core session tree/ }).first().click();
+    await expect.poll(() => pillTokens(page)).toBe(chatATokens);
+  });
+
+  test("Live Context Window Budget Pill shows used/window, startup overhead, and opens Context & Compaction", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+    await sendPrompt(page, "Explain the capability gate", 1);
+
+    const pill = page.getByTestId("context-budget-pill");
+    await expect(pill).toContainText(/\d+ \/ 128,000 · [\d.<]+% ctx/);
+    await expect(pill).toHaveAttribute("data-status", "healthy");
+    await expect(page.getByTestId("context-budget-pill-startup")).toContainText("startup");
+    await expect(pill).toHaveJSProperty("tagName", "BUTTON");
+
+    await pill.click();
+    const drawer = page.getByTestId("context-compact-drawer");
+    await expect(drawer).toBeVisible();
+    await expect(page.getByTestId("context-budget-total")).toContainText("/ 128,000 tokens");
+    const rulesText = (await page.getByTestId("context-budget-rules").textContent()) ?? "0";
+    expect(Number(rulesText.replace(/[^\d]/g, ""))).toBeGreaterThan(0);
+    await expect(page.getByTestId("context-budget-user")).toBeVisible();
+    await expect(page.getByTestId("context-budget-assistant")).toBeVisible();
+
+    // Threshold is user-adjustable and persisted.
+    await page.getByTestId("context-threshold-50").click();
+    await expect(page.getByTestId("context-threshold-50")).toHaveAttribute("aria-checked", "true");
+    await page.reload();
+    await page.getByTestId("context-budget-pill").click();
+    await expect(page.getByTestId("context-threshold-50")).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("context-compact-drawer")).toHaveCount(0);
+
+    // Layout guarantees preserved.
+    await expect(page.getByTestId("settings-btn")).toHaveAttribute("aria-label", "Settings");
+  });
+
+  test("/compact drawer previews and applies compaction, and Restore Pre-Compaction Snapshot reverts it", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+    const filler = " Include edge cases, rollback steps, and verification commands. ".repeat(8);
+    await sendPrompt(page, "Design the auth migration plan." + filler, 1);
+    await sendPrompt(page, "Now add integration tests." + filler, 2);
+    await sendPrompt(page, "Document the rollout.", 3);
+    await expect(page.getByTestId("message-user")).toHaveCount(3);
+    const beforeTokens = await pillTokens(page);
+
+    await page.getByTestId("prompt-input").fill("/compact focus on the auth migration");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("context-compact-drawer")).toBeVisible();
+    await expect(page.getByTestId("context-focus-input")).toHaveValue("focus on the auth migration");
+    await expect(page.getByTestId("context-apply-btn")).toBeDisabled();
+
+    // Default keep=4 with 6 messages compacts 2 older messages.
+    await page.getByTestId("context-preview-btn").click();
+    await expect(page.getByTestId("context-preview")).toBeVisible();
+    await expect(page.getByTestId("context-preview-summary")).toContainText("Focus: focus on the auth migration");
+    await expect(page.getByTestId("context-preview-summary")).toContainText("Design the auth migration plan.");
+    await expect(page.getByTestId("context-preview-stats")).toContainText("2 summarized · 4 kept");
+
+    // Too few older messages reports a clean validation error.
+    await page.getByTestId("context-keep-recent").selectOption("6");
+    await page.getByTestId("context-preview-btn").click();
+    await expect(page.getByTestId("context-preview-error")).toContainText("not enough messages to compact");
+
+    await page.getByTestId("context-keep-recent").selectOption("2");
+    await page.getByTestId("context-preview-btn").click();
+    await expect(page.getByTestId("context-preview-stats")).toContainText("4 summarized · 2 kept");
+    await page.getByTestId("context-apply-btn").click();
+    await expect(page.getByTestId("context-compact-drawer")).toHaveCount(0);
+
+    await expect(page.getByTestId("message-user")).toHaveCount(1);
+    await expect(page.getByTestId("message-assistant")).toHaveCount(2);
+    await expect(page.getByTestId("messages-list")).toContainText("Compacted context summary");
+    await expect(page.getByTestId("message-user")).not.toContainText("Design the auth migration plan.");
+    await expect(page.getByTestId("messages-list")).toContainText("Document the rollout.");
+    await expect(page.getByTestId("restore-compaction-btn")).toBeVisible();
+    await expect.poll(() => pillTokens(page)).toBeLessThan(beforeTokens);
+
+    // Snapshot survives reload (persisted) and restores the original history.
+    await page.reload();
+    await expect(page.getByTestId("restore-compaction-btn")).toBeVisible();
+    await page.getByTestId("restore-compaction-btn").click();
+    await expect(page.getByTestId("message-user")).toHaveCount(3);
+    await expect(page.getByTestId("messages-list")).toContainText("Design the auth migration plan.");
+    await expect(page.getByTestId("messages-list")).not.toContainText("Compacted context summary");
+    await expect(page.getByTestId("restore-compaction-btn")).toHaveCount(0);
+    await expect.poll(() => pillTokens(page)).toBe(beforeTokens);
+  });
+
+  test("Command Palette 'Compact context' opens the Context & Compaction drawer", async ({ page }) => {
+    await page.setViewportSize({ width: 1366, height: 840 });
+    await page.goto("/");
+    await sendPrompt(page, "Hello palette", 1);
+    await page.keyboard.press("Control+k");
+    await page.keyboard.type("Compact context");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("context-compact-drawer")).toBeVisible();
   });
 });

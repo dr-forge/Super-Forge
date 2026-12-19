@@ -27,6 +27,9 @@ import {
   SkillScope,
   WorkspaceRulesItem,
   ModelComparisonReport,
+  CompactionResult,
+  ContextBudget,
+  ContextTurn,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -590,4 +593,56 @@ export async function compareModels(input: {
     throw new Error(message);
   }
   return res.json();
+}
+
+type TauriInvoke = <T>(command: string, args?: Record<string, unknown>) => Promise<T>;
+
+/** Returns the Tauri IPC invoke function when running inside the desktop shell, else null. */
+function tauriInvoke(): TauriInvoke | null {
+  const internals = (globalThis as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: TauriInvoke };
+  }).__TAURI_INTERNALS__;
+  return typeof internals?.invoke === "function" ? internals.invoke : null;
+}
+
+async function postJson<T>(path: string, body: unknown): Promise<T> {
+  const res = await fetch(MOCK_BASE + path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    let message = path + " failed: " + res.status;
+    try {
+      const parsed = await res.json();
+      if (parsed && typeof parsed.error === "string") message = parsed.error;
+    } catch {
+      // keep status message
+    }
+    throw new Error(message);
+  }
+  return res.json();
+}
+
+/** Live context window budget (Tauri IPC in desktop, mock server HTTP in web/Playwright). */
+export async function fetchContextBudget(input: {
+  rules_text: string;
+  messages: ContextTurn[];
+  window_tokens: number;
+  auto_compact_threshold_percent: number;
+}): Promise<ContextBudget> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<ContextBudget>("compute_context_budget", { request: input });
+  return postJson<ContextBudget>("/api/context/budget", input);
+}
+
+/** Deterministic on-demand compaction preview/apply computation. */
+export async function compactConversationContext(input: {
+  messages: ContextTurn[];
+  keep_recent: number;
+  focus?: string;
+}): Promise<CompactionResult> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<CompactionResult>("compact_conversation_context", { request: input });
+  return postJson<CompactionResult>("/api/context/compact", input);
 }

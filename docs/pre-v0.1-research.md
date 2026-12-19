@@ -216,3 +216,29 @@
 4. **Bugfixes**
    - `sf-dictation` `VadGuard::has_speech`: `frame_size == 0` no longer panics (`chunks_exact(0)`), empty audio returns false, and buffers shorter than one frame no longer bypass `min_active_frames` (default 3); trailing remainders of at least half a frame are counted.
    - Desktop dictation: a monotonic `dictationRunIdRef` prevents a cancelled in-flight Pass A cleanup from injecting stale text or mutating dictation state after Esc.
+
+---
+
+## 13. Hourly Pass Research Updates — Dec 18, 2026 (Hourly Pass)
+
+1. **Opaque Auto-Compaction Defaults & Startup-Context Squeeze (The New Stack, Dec 4, 2026)**
+   - "Claude Code will now summarize your session at 400K tokens instead of 1M": Claude Code v2.1.334 lowered the default auto-compact window on 1M-token models from roughly 967K to roughly 400K tokens, sparking developer pushback over opaque context limits and the squeeze on remaining working room. The article also notes users can run `/compact` with specific instructions on what to retain (e.g. `/compact focus on the auth migration`).
+   - Source: [The New Stack — Claude Code will now summarize your session at 400K tokens instead of 1M (Dec 4, 2026)](https://thenewstack.io/claude-code-400k-autocompact/)
+   - Verification: fetched this pass (HTTP 200); date Dec 4, 2026, v2.1.334, and the ~967K → ~400K / 367K figures confirmed.
+
+2. **Compaction Fires Below the Window; Large Startup Context Eats Working Room (Bartłomiej Krupa, Dec 11, 2026)**
+   - "Your 1M context window now compacts at 367K": auto-compaction triggers about 33K tokens below the auto-compact window (~367K on a 400K window), and a session with a large startup context (e.g. 94K tokens, a reporter's figure in issue #116109) now gets about 273K tokens of working room, down from about 873K — unless users can inspect and control compaction.
+   - Source: [Bartłomiej Krupa — Your 1M context window now compacts at 367K (Dec 11, 2026)](https://bartlomiejkrupa.dev/articles/claude-code-autocompact-400k/)
+   - Verification: fetched this pass (HTTP 200); publication date 2026.12.11, the ~33K offset, and the 94K / ~273K figures confirmed.
+
+3. **Explicit `/compact` and `/usage` Visibility (Claude Blog, Apr 15, 2026)**
+   - "Using Claude Code: session management and 1M context" documents `/compact` (which can be steered with instructions such as `/compact focus on the auth refactor, drop the test debugging`) and `/usage`, noting `/usage` "was informed by a number of conversations with customers".
+   - Source: [Claude Blog — Using Claude Code: session management and 1M context (Apr 15, 2026)](https://claude.com/blog/using-claude-code-session-management-and-1m-context)
+   - Verification: fetched this pass (HTTP 200); `/compact` steering and `/usage` passages confirmed.
+
+   - **Super Forge action (tweak)**: Refined the existing active-chat header context meter into a crisp, low-glare **Live Context Window Budget Pill** rendered as a button: `{used} / {window} · {pct}% ctx` with a small color-coded status dot (healthy / warning / critical) and a subtle `· startup {rules tokens}` segment that distinguishes startup Rules & Memory overhead from conversation turns. Clicking it opens the new **Context & Compaction** drawer with the full breakdown. The Claude Desktop ergonomic layout, bottom-left gear Settings icon, dark/light tokens, and 16-bit Silkscreen header are unchanged.
+   - **Super Forge action (new feature)**: Shipped **On-Demand Context Compaction (`/compact`)** end-to-end: `sf-core::context` (`compute_context_budget`, `compact_context` with UTF-8-safe deterministic summaries, keep-recent selection, optional focus instruction, and validation errors), `sf-mock-server` `POST /api/context/budget` and `POST /api/context/compact` (400 on validation errors), Tauri IPC `compute_context_budget` / `compact_conversation_context`, and `ContextCompactDrawer` with token breakdown, persisted warning threshold (50% / 75% / 90% / Off), keep-recent selector, focus input, Preview / Apply Compaction, and a one-click **Restore Pre-Compaction Snapshot**. Entry points: the header budget pill, `/compact [optional focus]`, and Command Palette "Compact context".
+
+4. **Bugfix: Context Meter Showed App-Wide Cumulative Usage**
+   - Audit finding: the header context meter computed `Math.max(estimate, totalTokens)`, where `totalTokens` accumulated `usage.total_tokens` from every completion across all chats and sub-agent runs and never decreased, so a fresh chat could display hundreds of tokens of usage inherited from other chats, and the meter ignored the startup Rules & Memory overhead.
+   - **Super Forge action**: The pill now shows the `sf-core` budget for the active chat only — startup Rules & Memory (skipped for Temporary chats) plus the active branch's turns — verified by the Playwright regression test "Context budget pill regression: usage is scoped to the active chat, not cumulative across chats" (fails on the pre-fix build with 294 vs the expected < 150).
