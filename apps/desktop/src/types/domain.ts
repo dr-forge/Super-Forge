@@ -234,6 +234,7 @@ export interface RoutineRun {
   started_at_ms: number;
   duration_ms: number;
   model_used: string;
+  workspace_scope?: string;
   safety_verdict: string;
   summary: string;
   artifact: RoutineArtifact | null;
@@ -299,6 +300,7 @@ export interface SubAgentTask {
   prompt: string;
   read_only: boolean;
   safety_policy: RoutineSafetyPolicy;
+  workspace_scope?: string;
 }
 
 export interface SubAgentRunResult {
@@ -311,6 +313,7 @@ export interface SubAgentRunResult {
   completion_tokens: number;
   total_tokens: number;
   duration_ms: number;
+  workspace_scope?: string;
   safety_verdict: string;
   summary: string;
   output_markdown: string;
@@ -657,4 +660,42 @@ export interface MemoryExport {
   markdown: string;
   entry_count: number;
   byte_len: number;
+}
+
+export type ReviewMode = "standard" | "adversarial";
+export type ReviewSeverity = "critical" | "high" | "medium" | "low";
+export type ReviewVerdict = "approve" | "approve_with_notes" | "request_changes";
+
+export interface ReviewFinding {
+  id: string;
+  severity: ReviewSeverity;
+  category: string;
+  title: string;
+  detail: string;
+  suggestion: string;
+}
+
+export interface CrossModelReviewRequest {
+  title: string;
+  content: string;
+  author_model_id: string;
+  reviewer_model_id: string;
+  mode: ReviewMode;
+  focus?: string;
+}
+
+export interface CrossModelReviewReport {
+  review_id: string;
+  title: string;
+  author_model_id: string;
+  reviewer_model_id: string;
+  mode: ReviewMode;
+  verdict: ReviewVerdict;
+  summary: string;
+  findings: ReviewFinding[];
+  prompt_tokens: number;
+  completion_tokens: number;
+  duration_ms: number;
+  same_model_warning: string | null;
+  markdown_report: string;
 }

@@ -19,6 +19,7 @@ use sf_core::{
     export_transcript, search_transcripts, TranscriptExport, TranscriptExportRequest,
     TranscriptSearchRequest, TranscriptSearchResult,
     MemoryContextBlock, MemoryEntry, MemoryExport, MemoryStore, DEFAULT_CONTEXT_MAX_CHARS,
+    run_cross_model_review as core_run_cross_model_review, CrossModelReviewReport, CrossModelReviewRequest,
 };
 use sf_decision::{
     assess_command_safety, resolve_reasoning_effort as decide_reasoning_effort,
@@ -482,6 +483,13 @@ fn export_usage_csv(
     state.lock().unwrap().export_csv(session_id.as_deref())
 }
 
+#[tauri::command]
+fn run_cross_model_review(
+    request: CrossModelReviewRequest,
+) -> Result<CrossModelReviewReport, String> {
+    core_run_cross_model_review(&request).map_err(|e| e.to_string())
+}
+
 fn main() {
     tauri::Builder::default()
         .manage(Mutex::new(PromptQueue::new()))
@@ -507,6 +515,7 @@ fn main() {
             resolve_conversation_branch,
             compare_models,
             compute_context_budget,
+            run_cross_model_review,
             compact_conversation_context,
             review_command,
             run_sandboxed_command,

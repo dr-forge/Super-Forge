@@ -63,8 +63,11 @@ Super Forge is an open-source experiment testing whether an autonomous AI bot ca
 - [x] End-to-end **Inspectable Agent Memory Manager** (`/memory`, `Ctrl/Cmd+Shift+M`, header pill, Command Palette): `sf-core::memory` (`MemoryStore`, `MemoryContextBlock`, `MemoryExport`), `sf-mock-server` `/api/memory*` endpoints, Tauri v2 IPC `build_memory_context` / `export_memories_markdown`, and `MemoryDrawer` with search/scope/kind filters, pin/enable/delete, live injected context preview (automatically suppressed in Temporary chats), and `MEMORY.md` export with exact UTF-8 byte counts
 - [x] **Dictation Pass A self-corrections, HUD style badge & live tester**: deterministic spoken self-corrections (`"scratch that"`, `"never mind"`, `"actually, make it <X>"`, `"no wait, <X>"`, `"wait no, <X>"`), style badge in `DictationHud`, and live Pass A cleanup tester in Settings -> Dictation
 - [x] **Dictation Verbatim & persistence bugfix**: `dictationStyle` now persists across reloads in `localStorage`, and Verbatim style preserves raw text without Pass A filler/repeat/command stripping
-- [x] Automated Rust test suite: **136 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
-- [x] Headless Playwright E2E UI test suite: **44 passing** (`npm run test:e2e` against `sf-mock-server`)
+- [x] **Cross-Model Second-Opinion & Adversarial Review (`/critique`)**: independent second-model audit in Standard (bugs, security, edge cases) or Adversarial (challenge design, verification, bounds) mode with severity-tagged findings, same-model warnings, Usage Ledger accounting, Markdown copy/insert, and one-click `2nd Opinion` from `ArtifactCanvas`
+- [x] **Parallel Sub-Agents worktree scope & Copy Synthesis**: per-task isolated worktree scope badges (`read-only snapshot` vs `isolated branch`) across planned tasks, result cards, and synthesis Markdown, plus one-click Copy Synthesis
+- [x] **Background streaming deletion bugfix**: deleting a non-active chat that is still streaming now aborts its SSE stream immediately and avoids state-updater side effects
+- [x] Automated Rust test suite: **138 passing** (`RUSTFLAGS="-D warnings" cargo test --workspace`)
+- [x] Headless Playwright E2E UI test suite: **47 passing** (`npm run test:e2e` against `sf-mock-server`)
 
 ## Visual Verification
 

@@ -11,6 +11,7 @@ import { RewindDrawer } from "./components/RewindDrawer";
 import { UsageLedgerDrawer } from "./components/UsageLedgerDrawer";
 import { TranscriptDrawer, TranscriptDrawerTab } from "./components/TranscriptDrawer";
 import { MemoryDrawer } from "./components/MemoryDrawer";
+import { CrossModelReviewDrawer } from "./components/CrossModelReviewDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -67,6 +68,7 @@ import {
   ActiveView,
   ArtifactItem,
   MemoryContextBlock,
+  CrossModelReviewReport,
   CatalogSlot,
   ChatMessageItem,
   ChatSessionItem,
@@ -470,6 +472,10 @@ export function App() {
   const [highlightedMessageId, setHighlightedMessageId] = useState<string | null>(null);
   const [usageSummary, setUsageSummary] = useState<UsageSummary | null>(null);
   const [memoryDrawerOpen, setMemoryDrawerOpen] = useState(false);
+  const [reviewDrawerOpen, setReviewDrawerOpen] = useState(false);
+  const [reviewInitialTitle, setReviewInitialTitle] = useState("");
+  const [reviewInitialContent, setReviewInitialContent] = useState("");
+  const [reviewInitialFocus, setReviewInitialFocus] = useState("");
   const [memoryContextBlock, setMemoryContextBlock] = useState<MemoryContextBlock | null>(null);
 
   // Quick Search / Command Palette (Ctrl+K / Ctrl+P / Sidebar Search)
@@ -664,23 +670,23 @@ export function App() {
 
   const handleDeleteSession = useCallback(
     (id: string) => {
-      if (id === activeSessionId) {
+      // Abort the active SSE stream whenever the deleted chat is either active OR streaming in the background.
+      if (id === activeSessionId || id === streamingSessionId) {
         stopActiveStream();
       }
-      setSessions((prev) => {
-        const remaining = prev.filter((s) => s.id !== id);
-        if (remaining.length === 0) {
-          const fresh = makeSession("New chat", "main", activeProjectId);
-          setActiveSessionId(fresh.id);
-          return [fresh];
-        }
-        if (id === activeSessionId) {
-          setActiveSessionId(remaining[0].id);
-        }
-        return remaining;
-      });
+      const remaining = sessions.filter((s) => s.id !== id);
+      if (remaining.length === 0) {
+        const fresh = makeSession("New chat", "main", activeProjectId);
+        setSessions([fresh]);
+        setActiveSessionId(fresh.id);
+        return;
+      }
+      setSessions(remaining);
+      if (id === activeSessionId) {
+        setActiveSessionId(remaining[0].id);
+      }
     },
-    [activeProjectId, activeSessionId, stopActiveStream]
+    [activeProjectId, activeSessionId, sessions, stopActiveStream, streamingSessionId]
   );
 
   const handleTogglePinSession = useCallback((id: string) => {
@@ -773,6 +779,28 @@ export function App() {
     setCommandTerminalInitial(initialCmd?.trim() || undefined);
     setCommandTerminalOpen(true);
   }, []);
+
+  const openReviewDrawer = useCallback(
+    (opts?: { title?: string; content?: string; focus?: string }) => {
+      const lastAssistant = [...activeMessages]
+        .reverse()
+        .find((m) => m.role === "assistant" && m.content.trim().length > 0);
+      const defaultTitle =
+        opts?.title ??
+        activeArtifact?.title ??
+        (lastAssistant ? `${activeSession?.title ?? "Chat"} — Last Reply` : "Workspace Snippet");
+      const defaultContent =
+        opts?.content ??
+        activeArtifact?.code ??
+        lastAssistant?.content ??
+        "";
+      setReviewInitialTitle(defaultTitle);
+      setReviewInitialContent(defaultContent);
+      setReviewInitialFocus(opts?.focus ?? "");
+      setReviewDrawerOpen(true);
+    },
+    [activeArtifact, activeMessages, activeSession?.title]
+  );
 
   const openContextDrawer = useCallback((focus = "") => {
     setContextFocus(focus);
@@ -1434,6 +1462,10 @@ export function App() {
         setMemoryDrawerOpen(true);
         return;
       }
+      if (cmd === "/critique") {
+        openReviewDrawer({ focus: rawPrompt.slice(cmd.length).trim() });
+        return;
+      }
     }
 
     // Polite capability gate if Auto-Delegate is selected without a Decision Model
@@ -1975,6 +2007,7 @@ export function App() {
       { id: "transcript-find", label: "Find in chats (/find)", section: "Chat", onRun: () => openTranscriptDrawer("find") },
       { id: "transcript-export", label: "Export chat transcript (/export)", section: "Chat", onRun: () => openTranscriptDrawer("export") },
       { id: "agent-memory", label: "Open Agent Memory Manager (/memory)", section: "Chat", onRun: () => setMemoryDrawerOpen(true) },
+      { id: "cross-model-review", label: "Cross-Model Second-Opinion Review (/critique)", section: "Chat", onRun: () => openReviewDrawer() },
       { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
@@ -2826,6 +2859,7 @@ export function App() {
                 )
               );
             }}
+            onRequestSecondOpinion={(title, code) => openReviewDrawer({ title, content: code })}
             onClose={() => setActiveArtifact(null)}
           />
         )}
@@ -2979,6 +3013,26 @@ export function App() {
         isTemporaryChat={Boolean(activeSession?.temporary)}
         onMemoriesChanged={setMemoryContextBlock}
         onClose={() => setMemoryDrawerOpen(false)}
+      />
+
+      <CrossModelReviewDrawer
+        open={reviewDrawerOpen}
+        availableModels={availableChatModels}
+        defaultAuthorModelId={
+          selectedModelValue === "auto_delegate"
+            ? slots.defaultChatModel?.id ?? availableChatModels[0]?.id ?? "qwen2.5-coder-14b-q4"
+            : selectedModelValue
+        }
+        initialTitle={reviewInitialTitle}
+        initialContent={reviewInitialContent}
+        initialFocus={reviewInitialFocus}
+        onInsertReport={(report: CrossModelReviewReport) => {
+          appendSystemNote(report.markdown_report);
+          fetchUsageSummary()
+            .then((ws) => setUsageSummary(ws))
+            .catch(() => {});
+        }}
+        onClose={() => setReviewDrawerOpen(false)}
       />
 
       <RewindDrawer

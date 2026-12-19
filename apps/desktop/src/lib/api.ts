@@ -51,6 +51,8 @@ import {
   UpdateMemoryPayload,
   MemoryContextBlock,
   MemoryExport,
+  CrossModelReviewRequest,
+  CrossModelReviewReport,
 } from "../types/domain";
 
 const MOCK_BASE =
@@ -1076,4 +1078,21 @@ export async function exportMemoriesMarkdown(projectId?: string): Promise<Memory
   const res = await fetch(`${MOCK_BASE}/api/memory/export${qs ? `?${qs}` : ""}`);
   if (!res.ok) throw new Error(`Failed to export memories: ${res.status}`);
   return (await res.json()) as MemoryExport;
+}
+
+export async function runCrossModelReview(
+  request: CrossModelReviewRequest
+): Promise<CrossModelReviewReport> {
+  const res = await fetch(`${MOCK_BASE}/api/review/cross-model`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(
+      (data as { error?: string }).error || `Cross-model review failed: ${res.status}`
+    );
+  }
+  return data as CrossModelReviewReport;
 }

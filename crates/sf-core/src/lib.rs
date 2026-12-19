@@ -4,6 +4,7 @@ pub mod diff;
 pub mod gating;
 pub mod plan;
 pub mod queue;
+pub mod review;
 pub mod routines;
 pub mod rules;
 pub mod session;
@@ -80,4 +81,9 @@ pub use memory::{
     CreateMemoryInput, MemoryContextBlock, MemoryEntry, MemoryError, MemoryExport, MemoryFilter,
     MemoryKind, MemoryScope, MemoryStore, UpdateMemoryInput, DEFAULT_CONTEXT_MAX_CHARS,
     MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_ENTRIES, MAX_MEMORY_TITLE_CHARS,
+};
+
+pub use review::{
+    run_cross_model_review, CrossModelReviewReport, CrossModelReviewRequest, ReviewError,
+    ReviewFinding, ReviewMode, ReviewSeverity, ReviewVerdict, MAX_REVIEW_CONTENT_CHARS,
 };
