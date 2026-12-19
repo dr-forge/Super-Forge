@@ -4,6 +4,7 @@ import { ChatSidebar } from "./components/ChatSidebar";
 import { CommandPalette, PaletteAction } from "./components/CommandPalette";
 import { Composer, SLASH_COMMANDS } from "./components/Composer";
 import { DictationHud } from "./components/DictationHud";
+import { ModelCompareDrawer } from "./components/ModelCompareDrawer";
 import { RewindDrawer } from "./components/RewindDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
@@ -60,6 +61,7 @@ import {
   ProjectActivitySummary,
   ProjectItem,
   SubAgentBatchReport,
+  ModelComparisonCandidate,
   ChatCheckpoint,
   DEFAULT_CONTEXT_WINDOW_TOKENS,
   effectiveMaxOutputTokens,
@@ -175,6 +177,13 @@ function nextUid(prefix: string): string {
   }
   idCounter += 1;
   return `${prefix}-${Date.now()}-${idCounter}`;
+}
+
+/** Deterministic completion-token estimate (~chars / 4), 0 for blank text. */
+function estimateCompletionTokens(text: string): number {
+  const trimmed = text.trim();
+  if (!trimmed) return 0;
+  return Math.ceil(Array.from(trimmed).length / 4);
 }
 
 function nowLabel(): string {
@@ -322,6 +331,8 @@ export function App() {
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingSessionId, setStreamingSessionId] = useState<string | null>(null);
   const [subAgentsOpen, setSubAgentsOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareInitialPrompt, setCompareInitialPrompt] = useState("");
   const [subAgentsRunningProjectId, setSubAgentsRunningProjectId] = useState<string | null>(null);
   const [totalTokens, setTotalTokens] = useState(0);
   const streamAbortRef = useRef<AbortController | null>(null);
@@ -387,6 +398,9 @@ export function App() {
   const [dictationStyle, setDictationStyle] = useState<DictationStyle>("Polished");
   const [liveSessionActive, setLiveSessionActive] = useState(false);
   const dictationTimersRef = useRef<number[]>([]);
+  // Monotonic run id: bumped on every new dictation run and on cancel, so an
+  // in-flight async cleanup pass can detect cancellation and bail out.
+  const dictationRunIdRef = useRef(0);
 
   // Polite gating notice
   const [gatingNotice, setGatingNotice] = useState<{
@@ -806,6 +820,7 @@ export function App() {
   };
 
   const cancelDictation = useCallback(() => {
+    dictationRunIdRef.current += 1;
     for (const id of dictationTimersRef.current) {
       window.clearTimeout(id);
     }
@@ -831,10 +846,13 @@ export function App() {
 
     setGatingNotice(null);
     setDictationState("recording");
+    dictationRunIdRef.current += 1;
+    const runId = dictationRunIdRef.current;
 
     const t1 = window.setTimeout(() => setDictationState("transcribing"), 400);
     const t2 = window.setTimeout(() => setDictationState("cleaning"), 800);
     const t3 = window.setTimeout(async () => {
+      if (dictationRunIdRef.current !== runId) return;
       setDictationState("injecting");
       let cleaned = "Inspect the Super Forge workspace build.";
       try {
@@ -844,8 +862,11 @@ export function App() {
       } catch {
         // Fallback when mock server is offline
       }
+      if (dictationRunIdRef.current !== runId) return;
       setInput((prev) => (prev ? `${prev} ${cleaned}` : cleaned));
-      const t4 = window.setTimeout(() => setDictationState("idle"), 350);
+      const t4 = window.setTimeout(() => {
+        if (dictationRunIdRef.current === runId) setDictationState("idle");
+      }, 350);
       dictationTimersRef.current.push(t4);
     }, 1200);
 
@@ -989,6 +1010,71 @@ export function App() {
     setActiveArtifact({ title: art.title, code: art.content });
   };
 
+  const openCompare = (promptOverride?: string) => {
+    const lastUser = [...activeMessages].reverse().find((m) => m.role === "user");
+    setCompareInitialPrompt(promptOverride ?? (input.trim() || lastUser?.content || ""));
+    setCompareOpen(true);
+  };
+
+  /** Adopts one comparison candidate into the active branch, preserving the tree links. */
+  const handleAdoptComparison = (prompt: string, candidate: ModelComparisonCandidate) => {
+    if (!activeSession || isStreaming) return;
+    const path = activeBranchMessages(activeSession.messages, activeSession.activeHeadId);
+    const tail = path.length > 0 ? path[path.length - 1] : null;
+    const cleanPrompt = prompt.trim();
+    const latestUserIsPrompt =
+      tail !== null && tail.role === "user" && tail.content.trim() === cleanPrompt;
+    const now = Date.now();
+    const appended: ChatMessageItem[] = [];
+    let parentId: string | null = tail ? tail.id : null;
+    if (!latestUserIsPrompt) {
+      const userNode: ChatMessageItem = {
+        id: newNodeId(),
+        parentId,
+        createdAtMs: now,
+        role: "user",
+        content: cleanPrompt,
+        timestamp: nowLabel(),
+      };
+      appended.push(userNode);
+      parentId = userNode.id;
+    }
+    const modelName =
+      availableChatModels.find((m) => m.id === candidate.model_id)?.displayName ?? candidate.model_id;
+    const assistantNode: ChatMessageItem = {
+      id: newNodeId(),
+      parentId,
+      createdAtMs: now + 1,
+      role: "assistant",
+      content: candidate.content,
+      modelUsed: modelName,
+      routedVia: `Side-by-side compare · ${modelName}`,
+      latencyMs: candidate.latency_ms,
+      completionTokens: candidate.completion_tokens,
+      timestamp: nowLabel(),
+    };
+    appended.push(assistantNode);
+    const sessionId = activeSession.id;
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === sessionId
+          ? {
+              ...s,
+              title:
+                path.length === 0
+                  ? cleanPrompt.slice(0, 36) + (cleanPrompt.length > 36 ? "…" : "")
+                  : s.title,
+              messages: [...s.messages, ...appended],
+              activeHeadId: assistantNode.id,
+              updatedAt: nowLabel(),
+            }
+          : s
+      )
+    );
+    setActiveView("chat");
+    setCompareOpen(false);
+  };
+
   const handleSubmit = async (overridePrompt?: string, overridePlanMode?: boolean) => {
     const rawPrompt = (overridePrompt ?? input).trim();
     if (!rawPrompt || isStreaming || !activeSession) return;
@@ -1061,6 +1147,11 @@ export function App() {
       }
       if (cmd === "/branch") {
         handleBranchSession("Branched conversation onto {branch}.");
+        return;
+      }
+      if (cmd === "/compare") {
+        const rest = rawPrompt.slice(cmd.length).trim();
+        openCompare(rest || undefined);
         return;
       }
     }
@@ -1138,6 +1229,7 @@ export function App() {
 
     const abortController = new AbortController();
     streamAbortRef.current = abortController;
+    const responseStartedAt = performance.now();
     setIsStreaming(true);
     setStreamingSessionId(activeSession.id);
 
@@ -1264,6 +1356,8 @@ export function App() {
                     artifactCode: extracted?.code,
                     artifactTitle: extracted?.title,
                     streaming: false,
+                    latencyMs: Math.max(1, Math.round(performance.now() - responseStartedAt)),
+                    completionTokens: estimateCompletionTokens(result.content),
                   }
                 : m
             ),
@@ -1447,6 +1541,7 @@ export function App() {
       { id: "checkpoint", label: "Save rewind checkpoint", section: "Chat", onRun: () => { handleCreateCheckpoint(); } },
       { id: "rewind", label: "Open Rewind Timeline", section: "Chat", onRun: () => setRewindOpen(true) },
       { id: "subagents", label: "Dispatch Parallel Sub-Agents", section: "Chat", onRun: () => setSubAgentsOpen(true) },
+      { id: "compare", label: "Compare models side-by-side (/compare)", section: "Chat", onRun: () => openCompare() },
       { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", onRun: () => setPlanMode((v) => !v) },
       { id: "compact", label: "Compact conversation context (/compact)", section: "Chat", onRun: () => { handleCompactSession(); } },
       ...sessions.map((s) => {
@@ -1739,6 +1834,15 @@ export function App() {
                 >
                   {activeSession.temporary ? "Temporary · No memory ✓" : "Temporary chat"}
                 </button>
+                <button
+                  type="button"
+                  className="ghost-btn"
+                  onClick={() => openCompare()}
+                  title="Compare 2–4 models side-by-side on the same prompt (/compare)"
+                  data-testid="home-compare-btn"
+                >
+                  Compare models
+                </button>
               </div>
 
               {/* Recent Artifacts strip directly below composer bar */}
@@ -1831,6 +1935,15 @@ export function App() {
                   </button>
                 </div>
                 <div className="chat-header-actions">
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => openCompare()}
+                    title="Compare 2–4 models side-by-side on the same prompt (/compare)"
+                    data-testid="open-compare-btn"
+                  >
+                    Compare
+                  </button>
                   <button
                     type="button"
                     className="ghost-btn"
@@ -1986,6 +2099,20 @@ export function App() {
                           {!msg.routedVia && msg.modelUsed && (
                             <span className="message-tag">{msg.modelUsed}</span>
                           )}
+                          {msg.role === "assistant" &&
+                            !msg.streaming &&
+                            typeof msg.latencyMs === "number" && (
+                              <span
+                                className="message-telemetry-pill"
+                                data-testid="message-telemetry-pill"
+                                title="Response latency and estimated completion tokens"
+                              >
+                                {msg.latencyMs} ms
+                                {typeof msg.completionTokens === "number"
+                                  ? ` · ~${msg.completionTokens} tok`
+                                  : ""}
+                              </span>
+                            )}
                           {msg.reasoningEffort && (
                             <span
                               className="effort-tag"
@@ -2257,6 +2384,17 @@ export function App() {
           setActiveArtifact({ title: item.title, code: item.code });
         }}
         onClose={() => setSubAgentsOpen(false)}
+      />
+
+      <ModelCompareDrawer
+        open={compareOpen}
+        availableModels={availableChatModels}
+        initialPrompt={compareInitialPrompt}
+        reasoningEffort={reasoningEffort}
+        persistentMode={persistentMode}
+        planMode={planMode}
+        onAdopt={handleAdoptComparison}
+        onClose={() => setCompareOpen(false)}
       />
 
       <RewindDrawer

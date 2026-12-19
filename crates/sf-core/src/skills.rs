@@ -14,6 +14,7 @@ pub const RESERVED_SLASH_COMMANDS: &[&str] = &[
     "/rewind",
     "/branch",
     "/skills",
+    "/compare",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -24,6 +24,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/persistent", description: "Toggle Persistent Mode (2x max output tokens)" },
   { command: "/scheduled", description: "Open local Scheduled Routines" },
   { command: "/skills", description: "Open Custom Skills & Slash Commands library" },
+  { command: "/compare", description: "Compare 2–4 models side-by-side on the same prompt" },
   { command: "/settings", description: "Open Settings" },
 ];
 

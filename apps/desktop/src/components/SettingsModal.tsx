@@ -43,6 +43,31 @@ interface SettingsModalProps {
   onTestDictationHud: () => void;
 }
 
+/** Exact UTF-8 byte length of a string. */
+export function utf8ByteLength(text: string): number {
+  return new TextEncoder().encode(text).length;
+}
+
+/** Human-readable size label, e.g. "412 B" or "1.3 KB". */
+export function formatByteSize(bytes: number): string {
+  if (bytes < 1024) return bytes + " B";
+  return (bytes / 1024).toFixed(1) + " KB";
+}
+
+/** Serializes the Rules & Memory JSON export exactly as downloaded. */
+export function buildRulesJsonExport(rules: WorkspaceRulesItem, exportedAt: string): string {
+  return JSON.stringify(
+    {
+      filename: rules.filename,
+      content: rules.content,
+      storage: "local",
+      exported_at: exportedAt,
+    },
+    null,
+    2
+  );
+}
+
 function downloadLocalFile(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime + ";charset=utf-8" });
   const url = URL.createObjectURL(blob);
@@ -92,6 +117,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onChangeDictationStyle,
   onTestDictationHud,
 }) => {
+  const mdExportBytes = utf8ByteLength(rules.content);
+  // ISO timestamps are fixed-length (24 chars), so this matches the downloaded JSON size.
+  const jsonExportBytes = utf8ByteLength(buildRulesJsonExport(rules, new Date().toISOString()));
+  const rulesLineCount = rules.content.trim() ? rules.content.replace(/\n$/, "").split("\n").length : 0;
+  const rulesWordCount = rules.content.trim() ? rules.content.trim().split(/\s+/).length : 0;
+
   if (!open) return null;
 
   return (
@@ -384,7 +415,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       data-testid="export-rules-md-btn"
                       onClick={() => downloadLocalFile(rules.filename, rules.content, "text/markdown")}
                     >
-                      Export Markdown
+                      Export Markdown ({formatByteSize(mdExportBytes)})
                     </button>
                     <button
                       type="button"
@@ -393,23 +424,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onClick={() =>
                         downloadLocalFile(
                           rules.filename.replace(/\.md$/i, "") + ".json",
-                          JSON.stringify(
-                            {
-                              filename: rules.filename,
-                              content: rules.content,
-                              storage: "local",
-                              exported_at: new Date().toISOString(),
-                            },
-                            null,
-                            2
-                          ),
+                          buildRulesJsonExport(rules, new Date().toISOString()),
                           "application/json"
                         )
                       }
                     >
-                      Export JSON
+                      Export JSON ({formatByteSize(jsonExportBytes)})
                     </button>
                   </div>
+                  <span className="settings-hint rules-export-stats" data-testid="rules-export-stats">
+                    {rules.filename}: {rulesLineCount} {rulesLineCount === 1 ? "line" : "lines"} ·{" "}
+                    {rulesWordCount} {rulesWordCount === 1 ? "word" : "words"} ·{" "}
+                    {utf8ByteLength(rules.content).toLocaleString()} bytes (UTF-8)
+                  </span>
                 </div>
                 <textarea
                   className="rules-editor"

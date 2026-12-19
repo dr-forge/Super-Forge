@@ -187,3 +187,32 @@
 3. **Bugfix: Multi-Turn Conversation Context Was Never Sent to the Model**
    - Audit finding: `streamChatCompletion` in `apps/desktop/src/lib/api.ts` built each `/v1/chat/completions` request from only the latest user prompt (plus mode system directives), so every follow-up turn lost all ancestor history.
    - **Super Forge action**: Each request now carries the workspace rules & memory (unless Temporary chat) followed by the active branch's ancestor-only message path, verified by the Playwright regression test "Multi-turn context regression: follow-up prompts send prior turns of the active branch".
+
+---
+
+` 12. Hourly Pass Research Updates — Dec 18, 2026 (Hourly Pass)
+
+1. **Model Quality Swings, Forgotten Instructions & Opaque Usage Burn (Reddit r/ClaudeCoding / r/ClaudeCode, Dec 18, 2026)**
+   - Users reported frustration with perceived model quality swings, forgotten instructions, and opaque rapid usage burn, driving demand for transparent per-turn token/latency visibility and direct side-by-side model comparison.
+   - Source: [Reddit r/ClaudeCoding — TLDR Claude is dogwater now (via r/ClaudeCode)](https://ssl.reddit.com/r/ClaudeCoding/comments/1yno89n/tldr_claude_is_dogwater_now_via_rclaudecode/)
+   - Verification note: during this pass Reddit returned HTTP 403 to automated fetches, so this item is logged as reported by the pass brief and could not be independently re-read.
+   - **Super Forge action**: Added a subtle per-turn telemetry pill (`420 ms · ~38 tok`) to assistant message metadata and shipped side-by-side multi-model comparison.
+
+2. **Neutral UIs & Pre-Download Export File-Size Estimates (XDA Developers, Dec 16, 2026)**
+   - A hands-on comparison of Claude Code, Codex, and Google Antigravity redesigning an intentionally ugly photo-editor app. The author asked for a neutral interface; the article notes Antigravity's export menu "also estimates the file size before you download, which I'd never have thought to ask for."
+   - Source: [XDA Developers — I gave Claude Code, Codex, and Antigravity the ugliest app I've ever built, and only one made it pretty (Dec 16, 2026)](https://www.xda-developers.com/gave-claude-code-codex-antigravity-ugliest-app-ive-ever-built-only-one-made-it-pretty/)
+   - Verification: fetched this pass (HTTP 200); publication date Dec 16, 2026 and the export-size quote confirmed.
+   - **Super Forge action**: Settings → Rules & Memory now shows exact UTF-8 size estimates on the **Export Markdown** and **Export JSON** buttons, plus `SUPERFORGE.md` line, word, and byte counts, while keeping the original neutral dark/light design.
+
+3. **Vendor-Neutral Local Desktop Command Centers & Side-by-Side Multi-Model Comparison**
+   - ToolAI covers Theo's Dec 2026 praise for Google's Antigravity desktop app as a dedicated local command center; Amir Pournasserian maps 51 open-source AI chat apps (Oct 19, 2026) for users who want their own keys, models, or server; TypingMind documents sending one message to several models at once and reading answers side by side (Nov 30, 2026). Together these point to demand for vendor-neutral local desktop command centers with transparent telemetry and side-by-side comparison on the same prompt.
+   - Sources:
+     - [ToolAI — Theo Says Antigravity Desktop Beats ChatGPT/Codex: Which Agent Client Fits Your Setup?](https://www.toolai.io/info/theo-says-antigravity-desktop-beats-chatgpt-codex-which-agent-client-fits-your-setup)
+     - [Amir Pournasserian — Open-source AI chat apps in 2026: 51 mapped, 12 compared (Oct 19, 2026)](https://pournasserian.com/writing/open-source-ai-chat-apps-2026)
+     - [TypingMind — How to compare AI models side by side in one chat (Nov 30, 2026)](https://www.typingmind.com/blog/compare-ai-models-side-by-side)
+   - Verification: all three fetched this pass (HTTP 200).
+   - **Super Forge action**: Shipped **Multi-Model Side-by-Side Comparison** end-to-end: `sf-core::compare` (`validate_comparison_models` for 2–4 unique models, `estimate_token_count`, `build_comparison_report`, deterministic simulated candidates), `sf-mock-server` `POST /api/compare` (400 on invalid input), Tauri IPC `compare_models`, and `ModelCompareDrawer` with model chips, per-candidate latency / completion tokens / tok/s telemetry, **Fastest** / **Most Detailed** badges, and **Adopt into chat** that appends into the active branch while preserving `parentId` / `activeHeadId`. Entry points: chat header **Compare**, home screen **Compare models**, Command Palette, and the `/compare` slash command (reserved in `sf-core::skills`).
+
+4. **Bugfixes**
+   - `sf-dictation` `VadGuard::has_speech`: `frame_size == 0` no longer panics (`chunks_exact(0)`), empty audio returns false, and buffers shorter than one frame no longer bypass `min_active_frames` (default 3); trailing remainders of at least half a frame are counted.
+   - Desktop dictation: a monotonic `dictationRunIdRef` prevents a cancelled in-flight Pass A cleanup from injecting stale text or mutating dictation state after Esc.

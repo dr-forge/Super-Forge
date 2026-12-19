@@ -25,6 +25,7 @@ use sf_core::{
     RoutineRunStatus, RoutineSafetyPolicy, SubAgentBatchReport, SubAgentRole, SubAgentRunResult,
     SkillExpansion, SkillRegistry, SkillScope, SubAgentStatus, SubAgentTask,
     WorkspaceRules, BranchAction, BranchView, MessageNode, session_from_nodes,
+    run_simulated_comparison, ComparisonSimOptions, ModelComparisonReport,
 };
 use sf_decision::resolve_plan_mode_effort;
 use sf_dictation::pass_a_deterministic;
@@ -95,6 +96,7 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/skills/{id}", delete(api_delete_skill))
         .route("/api/skills/expand", post(api_expand_skill))
         .route("/api/workspace/rules", get(api_workspace_rules))
+        .route("/api/compare", post(api_compare))
         .layer(cors)
         .with_state(state)
 }
@@ -1068,6 +1070,44 @@ async fn api_branch_resolve(
     Ok(Json(session.branch_view()))
 }
 
+
+#[derive(Deserialize)]
+struct CompareReq {
+    #[serde(default)]
+    prompt: String,
+    #[serde(default)]
+    model_ids: Vec<String>,
+    #[serde(default)]
+    reasoning_effort: Option<ReasoningEffort>,
+    #[serde(default)]
+    persistent_mode: bool,
+    #[serde(default)]
+    plan_mode: bool,
+}
+
+/// Side-by-side multi-model comparison: validates the prompt and 2-4 unique models,
+/// then returns a deterministic comparison report with per-model telemetry.
+async fn api_compare(
+    Json(req): Json<CompareReq>,
+) -> Result<Json<ModelComparisonReport>, (StatusCode, Json<serde_json::Value>)> {
+    run_simulated_comparison(
+        &req.prompt,
+        &req.model_ids,
+        req.reasoning_effort.unwrap_or(ReasoningEffort::Medium),
+        ComparisonSimOptions {
+            persistent_mode: req.persistent_mode,
+            plan_mode: req.plan_mode,
+        },
+    )
+    .map(Json)
+    .map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": e.to_string() })),
+        )
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1785,5 +1825,88 @@ mod tests {
             .json(&serde_json::json!({ "action": "fork", "nodes": base_nodes, "active_head": ids[3] }))
             .send().await.unwrap();
         assert_eq!(bad.status(), 400);
+    }
+
+    #[tokio::test]
+    async fn compare_endpoint_returns_side_by_side_report_and_400_on_invalid_input() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let ok = client
+            .post(format!("{base_url}/api/compare"))
+            .json(&serde_json::json!({
+                "prompt": "Explain borrow checking",
+                "model_ids": ["qwen2.5-coder-7b-q4", "deepseek-r1-distill-8b", "llama-3.3-70b-q4"],
+                "reasoning_effort": "high",
+                "persistent_mode": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ok.status(), 200);
+        let report: serde_json::Value = ok.json().await.unwrap();
+        assert_eq!(report["prompt"], "Explain borrow checking");
+        assert_eq!(report["reasoning_effort"], "high");
+        let candidates = report["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 3);
+        let contents: std::collections::HashSet<&str> = candidates
+            .iter()
+            .map(|c| c["content"].as_str().unwrap())
+            .collect();
+        assert_eq!(contents.len(), 3, "each model returns a distinct response");
+        for c in candidates {
+            assert!(c["latency_ms"].as_u64().unwrap() > 0);
+            assert!(c["completion_tokens"].as_u64().unwrap() > 0);
+            assert!(c["content"].as_str().unwrap().contains("Persistent Mode"));
+            assert!(c["error"].is_null());
+        }
+        let fastest = report["fastest_model_id"].as_str().unwrap();
+        let min_latency = candidates
+            .iter()
+            .map(|c| c["latency_ms"].as_u64().unwrap())
+            .min()
+            .unwrap();
+        assert_eq!(
+            candidates
+                .iter()
+                .find(|c| c["model_id"] == fastest)
+                .unwrap()["latency_ms"]
+                .as_u64()
+                .unwrap(),
+            min_latency
+        );
+        assert!(report["most_detailed_model_id"].is_string());
+
+        let two = client
+            .post(format!("{base_url}/api/compare"))
+            .json(&serde_json::json!({
+                "prompt": "Compare",
+                "model_ids": ["qwen2.5-coder-7b-q4", "llama-3.3-70b-q4"]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(two.status(), 200);
+        let two: serde_json::Value = two.json().await.unwrap();
+        assert_eq!(two["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(two["reasoning_effort"], "medium");
+
+        let too_few = client
+            .post(format!("{base_url}/api/compare"))
+            .json(&serde_json::json!({ "prompt": "Compare", "model_ids": ["qwen2.5-coder-7b-q4", " "] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(too_few.status(), 400);
+        let err: serde_json::Value = too_few.json().await.unwrap();
+        assert!(err["error"].as_str().unwrap().contains("at least 2"));
+
+        let empty_prompt = client
+            .post(format!("{base_url}/api/compare"))
+            .json(&serde_json::json!({ "prompt": "  ", "model_ids": ["a", "b"] }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty_prompt.status(), 400);
     }
 }

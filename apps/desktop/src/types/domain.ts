@@ -144,6 +144,10 @@ export interface ChatMessageItem {
   artifactCode?: string;
   artifactTitle?: string;
   streaming?: boolean;
+  /** Wall-clock latency of the response in milliseconds. */
+  latencyMs?: number;
+  /** Estimated completion tokens (~chars / 4). */
+  completionTokens?: number;
   timestamp: string;
 }
 
@@ -350,3 +354,32 @@ export interface SkillExpansion {
   expanded_prompt: string;
   arguments_used: string;
 }
+
+/** Per-turn response telemetry recorded when an assistant stream finishes. */
+export interface ResponseTelemetry {
+  latencyMs?: number;
+  completionTokens?: number;
+}
+
+/** One model's response within a side-by-side multi-model comparison. */
+export interface ModelComparisonCandidate {
+  model_id: string;
+  content: string;
+  latency_ms: number;
+  prompt_tokens: number;
+  completion_tokens: number;
+  tokens_per_sec: number;
+  error: string | null;
+}
+
+/** Aggregated side-by-side comparison report returned by POST /api/compare. */
+export interface ModelComparisonReport {
+  prompt: string;
+  reasoning_effort: ReasoningEffort;
+  candidates: ModelComparisonCandidate[];
+  fastest_model_id: string | null;
+  most_detailed_model_id: string | null;
+}
+
+export const COMPARISON_MIN_MODELS = 2;
+export const COMPARISON_MAX_MODELS = 4;
