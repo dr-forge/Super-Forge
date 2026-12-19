@@ -20,24 +20,31 @@ fn default_route_effort() -> ReasoningEffort {
     ReasoningEffort::Medium
 }
 
-/// Returns true if `term` appears in `haystack` on ASCII word boundaries
+/// Returns true if `term` appears in `haystack` on Unicode word boundaries
 /// (so short keywords like "hi", "ping", or "fix" never false-match inside
-/// unrelated words like "which", "shipping", or "prefix").
+/// unrelated ASCII or Unicode words like "which", "prefix", or "caféfix",
+/// and multi-byte terms never panic on UTF-8 slice advancement).
 fn contains_keyword_boundary(haystack: &str, term: &str) -> bool {
     if term.is_empty() {
         return false;
     }
-    let bytes = haystack.as_bytes();
     let mut start = 0;
     while let Some(rel) = haystack[start..].find(term) {
         let idx = start + rel;
         let end = idx + term.len();
-        let before_ok = idx == 0 || !bytes[idx - 1].is_ascii_alphanumeric();
-        let after_ok = end == bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        let before_ok = haystack[..idx]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_alphanumeric());
+        let after_ok = haystack[end..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_alphanumeric());
         if before_ok && after_ok {
             return true;
         }
-        start = idx + 1;
+        let step = haystack[idx..].chars().next().map_or(1, char::len_utf8);
+        start = idx + step;
     }
     false
 }
@@ -1426,5 +1433,28 @@ mod tests {
         assert_eq!(blocked.risk_level, CommandRiskLevel::Blocked);
         assert!(blocked.risk_categories.contains(&CommandRiskCategory::DestructiveFilesystem));
         assert_eq!(blocked.exit_code, None);
+    }
+
+    #[test]
+    fn contains_keyword_boundary_respects_unicode_word_boundaries_and_multibyte_terms() {
+        // Adjacent non-ASCII Unicode letters must not be treated as word boundaries.
+        assert!(!contains_keyword_boundary("caféfix", "fix"));
+        assert!(!contains_keyword_boundary("fixé", "fix"));
+        assert!(!contains_keyword_boundary("résuméhi", "hi"));
+        assert!(contains_keyword_boundary("café fix", "fix"));
+        assert!(contains_keyword_boundary("café, fix!", "fix"));
+
+        // Multi-byte UTF-8 terms that fail an earlier boundary check must advance
+        // by char width without panicking on a non-char-boundary slice.
+        assert!(!contains_keyword_boundary("aüberb", "über"));
+        assert!(contains_keyword_boundary("aüberb über", "über"));
+    }
+
+    #[test]
+    fn infer_reasoning_effort_does_not_false_match_adjacent_unicode_letters() {
+        // "caféfix" must not trigger the High-effort "fix" keyword.
+        assert_eq!(infer_reasoning_effort("explain caféfix"), ReasoningEffort::Medium);
+        // Standalone "fix" still triggers High effort.
+        assert_eq!(infer_reasoning_effort("fix café bug"), ReasoningEffort::High);
     }
 }

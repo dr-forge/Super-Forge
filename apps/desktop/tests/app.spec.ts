@@ -2624,4 +2624,88 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("artifact-canvas")).toBeVisible();
     await expect(page.getByTestId("artifact-canvas")).toContainText("Cargo Build Pane");
   });
+
+  test("Local-First 3D Modeling Workbench (/3d): presets, parametric edit, telemetry, STL/OBJ export, and Artifact Canvas handoff", async ({
+    page,
+  }) => {
+    await page.goto("/");
+
+    // Open via /3d slash command
+    await page.getByTestId("prompt-input").fill("/3d");
+    await page.getByTestId("send-btn").click();
+    const drawer = page.getByTestId("modeling3d-drawer");
+    await expect(drawer).toBeVisible();
+
+    // Default preset loads watertight geometry onto the HTML5 canvas
+    await expect(page.getByTestId("modeling3d-canvas")).toBeVisible();
+    await expect(page.getByTestId("modeling3d-watertight")).toHaveText("Watertight");
+    const initialTrisText = await page.getByTestId("modeling3d-tri-count").textContent();
+    const initialTris = Number((initialTrisText ?? "0").replace(/,/g, ""));
+    expect(initialTris).toBeGreaterThan(100);
+
+    // Switch to Wireframe mode & back to Solid + Wire
+    await page.getByTestId("modeling3d-mode-wireframe").click();
+    await expect(page.getByTestId("modeling3d-mode-wireframe")).toHaveClass(/active/);
+    await page.getByTestId("modeling3d-mode-both").click();
+
+    // Add a parametric Cube part and verify triangle count increases (+12 tris)
+    await page.getByTestId("modeling3d-add-cube").click();
+    await expect(page.getByTestId("modeling3d-notice")).toContainText("Added Cube");
+    await expect
+      .poll(async () => {
+        const txt = await page.getByTestId("modeling3d-tri-count").textContent();
+        return Number((txt ?? "0").replace(/,/g, ""));
+      })
+      .toBe(initialTris + 12);
+
+    // Switch preset to Mounting L-Bracket
+    await page.getByTestId("modeling3d-preset-l-bracket").click();
+    await expect(page.getByTestId("modeling3d-watertight")).toHaveText("Watertight");
+
+    // Export ASCII STL & Wavefront OBJ
+    await page.getByTestId("modeling3d-export-stl").click();
+    await expect(page.getByTestId("modeling3d-notice")).toContainText(".stl");
+    await page.getByTestId("modeling3d-export-obj").click();
+    await expect(page.getByTestId("modeling3d-notice")).toContainText(".obj");
+
+    // 1-click handoff to Artifact Canvas
+    await page.getByTestId("modeling3d-send-canvas").click();
+    await expect(drawer).toBeHidden();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await expect(page.getByTestId("artifact-canvas")).toContainText("Mounting L-Bracket");
+    await expect(page.getByTestId("artifact-canvas")).toContainText("Wavefront OBJ Preview");
+  });
+
+  test("Artifact Canvas Targeted Line-Range Edit & 1-click .md Export", async ({ page }) => {
+    await page.goto("/");
+
+    // Open 3D workbench and send model spec to Artifact Canvas so we have a multi-line artifact
+    await page.getByTestId("prompt-input").fill("/3d");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("modeling3d-watertight")).toHaveText("Watertight");
+    await page.getByTestId("modeling3d-send-canvas").click();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+
+    // Open Targeted Line-Range Edit bar and rewrite only line 3 without touching line 1
+    await page.getByTestId("artifact-targeted-edit-toggle").click();
+    await expect(page.getByTestId("artifact-selection-bar")).toBeVisible();
+    await page.getByTestId("artifact-sel-start").fill("3");
+    await page.getByTestId("artifact-sel-end").fill("3");
+    await page.getByTestId("artifact-sel-instruction").fill("Keep exact specs");
+    await page.getByTestId("artifact-sel-preview-diff").click();
+
+    // Per-hunk diff view opens with targeted change
+    await expect(page.getByTestId("artifact-diff-view")).toBeVisible();
+    await expect(page.getByTestId("diff-summary")).toContainText("1 hunk");
+    await page.getByTestId("diff-apply-btn").click();
+
+    // Verify applied targeted edit preserved line 1 and added targeted note
+    await expect(page.getByTestId("artifact-code-view")).toContainText("# 3D Model:");
+    await expect(page.getByTestId("artifact-code-view")).toContainText("Targeted edit (L3-L3): Keep exact specs");
+
+    // 1-click Export .md button triggers clean local download notice
+    await page.getByTestId("artifact-export-btn").click();
+    await expect(page.getByTestId("artifact-diff-notice")).toContainText("Exported");
+    await expect(page.getByTestId("artifact-diff-notice")).toContainText(".md");
+  });
 });

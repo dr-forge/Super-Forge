@@ -561,3 +561,35 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
 - **Bugfix**: `unquote_path` in `crates/sf-core/src/git_workflow.rs` did not decode Git's C-style 3-digit octal UTF-8 escape sequences (e.g., `"docs/caf\303\251.md"`), corrupting non-ASCII filenames into literal digits (`"docs/caf303251.md"`) in `git status --porcelain` and `git diff --numstat` parsing. Fixed `unquote_path` to decode octal escapes and control escapes into raw UTF-8 bytes (`String::from_utf8_lossy`), verified by regression test `git_workflow::tests::unquote_path_decodes_git_octal_utf8_escapes`.
 - **Existing Feature Tweak**: Upgraded `CommandPalette` (`apps/desktop/src/components/CommandPalette.tsx` + `App.tsx` + `styles.css`) with optional `shortcut?: string` `<kbd>` badges on registered actions (`Ctrl+K`, `/live`, `/git`, `/research`, `/rag`, `/hooks`, `/critique`, `/memory`, `/rewind`, `/compare`, `Settings`, etc.) plus a footer bar displaying the active execution mode (`Plan Mode (Read-Only)` / `Auto-Delegate` / `Standard`) and keyboard navigation hints (`↑↓ Navigate · ↵ Run · Esc Close`).
 - **New Feature**: **Live Multimodal Mode (`/live`) — Skydive-Style Audio + Video/Screen + Image Workbench**, wired end-to-end across `sf-core::live_multimodal`, `sf-mock-server` (`/api/live/sessions*`), Tauri v2 IPC (`live_*`), and `LiveMultimodalDrawer.tsx` with polite Slot 4 capability gating (`checkCapability(modelSlots, "live_multimodal")`), 1-click jump to Settings → Model Setup, per-channel capture toggles (Mic Audio, Screen Share, Camera), `Local-First · No cloud capture` privacy badge, instant `Mute All` kill switch, live turn timeline with latency telemetry, and 1-click handoff to Chat or Artifact Canvas.
+
+---
+
+## 26. Hourly Pass Research Updates — Dec 19, 2026 — 1:00 PM PST
+
+### Verified User Feedback Across Closed-Source AI Harnesses & Apps
+
+1. **Google Gemini Canvas — Targeted Inline Editing & 1-Click Export vs. Whole-Reply Regeneration**
+   - Source: [Android Police — "I stopped using Gemini like a normal chatbot after trying its Canvas workspace" (Dec 5, 2026)](https://www.androidpolice.com/i-stopped-using-gemini-like-a-normal-chatbot-after-trying-its-canvas-workspace/)
+   - **Likes**: Users prefer Canvas over linear chat specifically because highlighting a narrow section lets them rewrite *only* those lines without regenerating and corrupting surrounding numbers, facts, or phrasing; desktop users also value the top Export menu with instant `.md` downloads and interactive live previews (flashcards, trackers).
+   - **Dislikes**: Mobile/limited canvases fall back to whole-chat prompts and lack quick inline selection edits; floating UI overlays occasionally obscure bottom content.
+   - **Super Forge Takeaway**: Upgraded **Artifact Canvas** with **Targeted Line-Range Editing** (`Edit Lines` bar) that rewrites only the selected line range while keeping all surrounding lines byte-for-byte intact and opening per-hunk diff review, plus a 1-click **Export `.md`** download button.
+
+2. **OpenAI Codex Desktop (Windows App 26.1215.40051) — Input, Caret & Voice Stability Regressions**
+   - Source: [OpenAI Developer Community — "Codex in Windows App 26.1215.40051: Voice unresponsive, missing text caret, and UI freezes" (Dec 19, 2026)](https://community.openai.com/t/codex-in-windows-app-26-1215-40051-voice-unresponsive-missing-text-caret-and-ui-freezes/1441129)
+   - **Dislikes**: Users reported voice buttons silently doing nothing, invisible text insertion carets, sluggish window controls, and full UI freezes after restore—highlighting that desktop responsiveness and basic input reliability matter more than adding cloud chrome.
+   - **Super Forge Takeaway**: Keep Super Forge's native Tauri v2 + Rust core fast, deterministic, and gated by full Playwright E2E + Rust workspace test suites on every pass.
+
+3. **Anthropic Claude Cowork — Everyday Agent Utility vs. Exfiltration & Flakiness Concerns**
+   - Source: [HackerApproved — "Claude Cowork: what 296 Hacker News commenters say" (Nov 2025 – Oct 2026)](https://hackerapproved.com/p/claude-cowork/)
+   - **Likes & Dislikes**: Across 296 HN commenters (109 recommend, 41 mixed, 146 criticize; 43% approval share), users appreciate bringing agent capabilities to everyday non-coding workflows, while critics repeatedly warn about file exfiltration risks and flaky reliability.
+   - **Super Forge Takeaway**: Reinforces Super Forge's local-first execution model, fail-closed lifecycle hooks (`/hooks`), and zero-cloud-capture guarantees across workbenches.
+
+4. **Google Antigravity — Multi-Model & Interactive Prototyping Praise vs. Quota Cuts & Risky Actions**
+   - Source: [HackerApproved — "Google Antigravity: what 816 Hacker News commenters say" (Nov 2025 – Oct 2026)](https://hackerapproved.com/p/google-antigravity/)
+   - **Likes & Dislikes**: Across 816 HN commenters (198 recommend, 84 mixed, 534 criticize; 27% approval share), fans cite multi-model choice and rich interactive workflows, while critics cite sudden quota cuts, bugs, and risky agent actions.
+   - **Super Forge Takeaway**: Shipped the **Local-First 3D Modeling Workbench (`/3d`)**—bringing interactive parametric 3D prototyping (6 watertight procedural primitives, live HTML5 Canvas orbit/wireframe/shaded viewport, exact geometry/manifold telemetry, real ASCII STL + Wavefront OBJ export, and 1-click Artifact Canvas handoff) 100% locally with zero quotas and zero external CDN dependencies.
+
+### Shipped in This Pass (1:00 PM PST)
+- **Bugfix**: Fixed Unicode word-boundary misclassification and UTF-8 char-boundary slice panic in `sf_decision::engine::contains_keyword_boundary` (`crates/sf-decision/src/engine.rs`) with 2 targeted regression tests.
+- **Existing Feature Tweak**: Upgraded **Artifact Canvas** (`ArtifactCanvas.tsx`) with **Targeted Line-Range Editing** (`Edit Lines` preserving all untouched lines + per-hunk diff review) and 1-click **Export `.md`** download.
+- **New Feature**: **Local-First 3D Modeling Workbench (`/3d`)**, wired end-to-end across `sf-core::modeling_3d`, `sf-mock-server` (`/api/modeling3d/*`), Tauri v2 IPC (`modeling3d_*`), and `Modeling3dDrawer.tsx`.
