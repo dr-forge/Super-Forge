@@ -79,6 +79,7 @@ pub fn parse_plan_markdown(markdown: &str, fallback_title: &str) -> ExecutionPla
             if title.is_empty() {
                 title = heading.trim().to_string();
             }
+            section = Section::Intro;
             continue;
         }
         if let Some(heading) = line.strip_prefix("## ") {
@@ -88,8 +89,11 @@ pub fn parse_plan_markdown(markdown: &str, fallback_title: &str) -> ExecutionPla
                 section = Section::Risks;
             } else if lower.contains("step") || lower.contains("phase") || lower.contains("checklist") {
                 section = Section::Steps;
-            } else if title.is_empty() {
-                title = h.to_string();
+            } else {
+                if title.is_empty() {
+                    title = h.to_string();
+                }
+                section = Section::Intro;
             }
             continue;
         }
@@ -99,18 +103,24 @@ pub fn parse_plan_markdown(markdown: &str, fallback_title: &str) -> ExecutionPla
                 section = Section::Risks;
             } else if lower.contains("step") || lower.contains("phase") || lower.contains("checklist") {
                 section = Section::Steps;
+            } else {
+                section = Section::Intro;
             }
             continue;
         }
 
         if let Some(numbered) = strip_numbered_prefix(line) {
-            let (clean, completed) = strip_checkbox(numbered);
-            let id = format!("step-{}", steps.len() + 1);
-            steps.push(PlanStep {
-                id,
-                title: clean.to_string(),
-                completed,
-            });
+            if section == Section::Risks {
+                risks.push(numbered.to_string());
+            } else {
+                let (clean, completed) = strip_checkbox(numbered);
+                let id = format!("step-{}", steps.len() + 1);
+                steps.push(PlanStep {
+                    id,
+                    title: clean.to_string(),
+                    completed,
+                });
+            }
             continue;
         }
 
@@ -197,16 +207,11 @@ pub fn format_plan_execution_prompt(plan: &ExecutionPlan) -> String {
         pending
     };
 
-    let mut out = format!("Execute approved plan: {}
-
-Steps:
-", plan.title);
+    let mut out = format!("Execute approved plan: {}\n\nSteps:\n", plan.title);
     for (idx, step) in active_steps.iter().enumerate() {
-        out.push_str(&format!("{}. {}
-", idx + 1, step.title));
+        out.push_str(&format!("{}. {}\n", idx + 1, step.title));
     }
-    out.push_str("
-Verify all tests and build checks pass before finishing.");
+    out.push_str("\nVerify all tests and build checks pass before finishing.");
     out
 }
 
@@ -237,6 +242,39 @@ Read-only architectural plan for adding Plan Mode.
         assert!(plan.steps[1].completed);
         assert_eq!(plan.steps[1].title, "Add read-only directive in sf-decision");
         assert_eq!(plan.risks.len(), 2);
+    }
+
+    #[test]
+    fn numbered_risks_stay_in_risks_not_executable_steps() {
+        let md = r#"# Database Migration Plan
+Zero-downtime schema update.
+
+## Steps
+1. Add nullable column in migration 004
+2. Backfill existing rows in batches
+
+## Risks & Scope
+1. Long-running locks if batch size exceeds 5000 rows
+2) Rollback requires dropping the new index first
+
+## Notes
+- Coordinate with release checklist
+"#;
+        let plan = parse_plan_markdown(md, "Fallback");
+        assert_eq!(plan.steps.len(), 2);
+        assert_eq!(plan.steps[0].title, "Add nullable column in migration 004");
+        assert_eq!(plan.steps[1].title, "Backfill existing rows in batches");
+        assert_eq!(plan.risks.len(), 2);
+        assert_eq!(
+            plan.risks[0],
+            "Long-running locks if batch size exceeds 5000 rows"
+        );
+        assert_eq!(
+            plan.risks[1],
+            "Rollback requires dropping the new index first"
+        );
+        // Notes after Risks & Scope must not leak into risks
+        assert!(!plan.risks.iter().any(|r| r.contains("release checklist")));
     }
 
     #[test]

@@ -9,7 +9,8 @@ use sf_core::{
     parse_plan_markdown as core_parse_plan_markdown,
     plan_checkpoint_rewind as core_plan_checkpoint_rewind, ArtifactDiff, CapabilityGate, ExecutionPlan, HunkDecision,
     FeatureKind, GatingDecision, ModelSlotsConfig, ReasoningEffort, ReasoningEffortSetting,
-    RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy, ScheduledRoutine,
+    plan_subagent_tasks, RestoreScope, RewindReport, RoutineRegistry, RoutineSafetyPolicy,
+    ScheduledRoutine, SubAgentRole, SubAgentTask,
 };
 use sf_decision::resolve_reasoning_effort as decide_reasoning_effort;
 use sf_dictation::pass_a_deterministic;
@@ -117,6 +118,15 @@ fn apply_artifact_diff_hunks(
     apply_hunk_decisions(&original, &proposed, &decisions)
 }
 
+#[tauri::command]
+fn plan_subagent_batch(
+    goal: String,
+    project_name: Option<String>,
+    roles: Vec<SubAgentRole>,
+) -> Vec<SubAgentTask> {
+    plan_subagent_tasks(&goal, project_name.as_deref().unwrap_or("super-forge"), &roles)
+}
+
 fn main() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
@@ -132,7 +142,8 @@ fn main() {
             plan_checkpoint_rewind,
             parse_execution_plan,
             compute_artifact_diff,
-            apply_artifact_diff_hunks
+            apply_artifact_diff_hunks,
+            plan_subagent_batch
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

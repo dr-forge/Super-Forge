@@ -129,3 +129,21 @@
 - **Source**: [XDA Developers (Dec 16, 2026) — I gave Claude Code, Codex, and Antigravity the ugliest app I've ever built, and only one made it pretty](https://www.xda-developers.com/gave-claude-code-codex-antigravity-ugliest-app-ive-ever-built-only-one-made-it-pretty/)
 - **Finding**: Users dislike sidebars that devolve into a wall of tiny identical gray labels and complain about cluttered top bars and nested menus that add clicks.
 - **Super Forge action**: Refined `ChatSidebar` with distinct color-coded mode/type dots (plan, branch, artifact, project, standard chat), compact message-count metadata pills, and an inline zero-extra-click quick-filter input directly above Pinned/Recents with clear button and empty state, while preserving the Claude Desktop ergonomic layout, bottom-left gear icon Settings button, dark/light tokens, and 16-bit Silkscreen header.
+
+---
+
+## 9. Hourly Pass Research Updates — Dec 18, 2026 (8:00 PM PST)
+
+1. **Always-Visible Project Activity Indicators & Uncluttered Statuses (Claude Desktop feedback on X, 2026)**
+   - Users criticized Claude Desktop for only showing running-thread indicators when a project is focused ("can you put a gray indicator next to projects that currently have running threads? it only shows when focused. it's very annoying because I can't remember which project I have running work until I click through all of them") alongside unclear statuses and poorly organized nested subagents.
+   - Source: [X (@webdevcody) — Claude Desktop UI & project activity feedback](https://x.com/webdevcody/status/2134084972369895822)
+   - **Super Forge action**: Added always-visible project and thread activity indicators to `ChatSidebar` (pulsing live indicator dot + `live` / `plan` pills next to pinned projects regardless of focus) and `ProjectsView` status pills, while preserving the Claude Desktop ergonomic layout, bottom-left gear Settings icon, dark/light visual design, and 16-bit Silkscreen header.
+
+2. **Parallel Multi-Agent Workflows with Per-Agent Token Tracking & Safety Isolation (Claude Code, Google Antigravity, & Claude Cowork feedback, 2026)**
+   - Across 301 Hacker News developer opinions on Google Antigravity, users praised multi-agent workflows and speed while flagging stalled runs and opaque usage limits as primary pain points; similarly, Claude Code reviews highlighted parallel subagent orchestration with per-agent cost/token tracking and structured logging as a favorite capability, while 296 HN commenters on Claude Cowork warned about reliability and file exfiltration risks.
+   - Sources:
+     - [DevConsensus — Antigravity Review: What Hacker News Developers Say](https://devconsensus.com/tools/antigravity)
+     - [ClixLogix — Best AI Coding Tools for Development Teams (2027)](https://www.clixlogix.com/best-ai-coding-tools/)
+     - [Hacker Approved — Claude Cowork: what 296 Hacker News commenters say](https://hackerapproved.com/p/claude-cowork/)
+     - [Go9x — Claude Cowork Review: An Honest Take (Dec 2026)](https://go9x.com/blog/claude-cowork-review)
+   - **Super Forge action**: Built **Parallel Sub-Agents** end-to-end (`sf-core::subagents`, `sf-mock-server` `/api/subagents/plan` & `/api/subagents/run` with `tokio::task::JoinSet` concurrent execution, Tauri `plan_subagent_batch`, and `SubAgentsDrawer`) with flat per-agent status cards, routed model + prompt/completion token accounting, and per-task safety policy isolation so a blocked sub-task never crashes or taints its sibling agents.

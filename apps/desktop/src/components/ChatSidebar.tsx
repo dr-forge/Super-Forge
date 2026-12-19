@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ActiveView, ChatSessionItem, ProjectItem, WorkspaceMode } from "../types/domain";
+import { ActiveView, ChatSessionItem, ProjectActivitySummary, ProjectItem, WorkspaceMode } from "../types/domain";
 
 interface ChatSidebarProps {
   collapsed: boolean;
@@ -12,6 +12,8 @@ interface ChatSidebarProps {
   projects: ProjectItem[];
   activeSessionId: string;
   activeProjectId: string;
+  streamingSessionId?: string | null;
+  projectActivity?: Record<string, ProjectActivitySummary>;
   routineCount: number;
   artifactCount: number;
   onNewChat: () => void;
@@ -59,6 +61,8 @@ export function ChatSidebar({
   projects,
   activeSessionId,
   activeProjectId,
+  streamingSessionId,
+  projectActivity,
   routineCount,
   artifactCount,
   onNewChat,
@@ -304,23 +308,47 @@ export function ChatSidebar({
               </button>
               {pinnedOpen && (
                 <div className="sidebar-group-list" data-testid="pinned-list">
-                  {pinnedProjects.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`sidebar-list-item ${activeProjectId === p.id && activeView === "projects" ? "active" : ""}`}
-                      onClick={() => onSelectProject(p.id)}
-                    >
-                      <span
-                        className="sidebar-type-dot dot-project"
-                        aria-hidden="true"
-                        title="Pinned project"
-                        data-testid="project-type-dot"
-                      />
-                      <span className="item-title">{p.name}</span>
-                      <span className="sidebar-type-badge" aria-hidden="true">DIR</span>
-                    </button>
-                  ))}
+                  {pinnedProjects.map((p) => {
+                    const act = projectActivity?.[p.id];
+                    const hasRunning = (act?.runningThreads ?? 0) > 0;
+                    const hasDraftPlans = (act?.pendingPlans ?? 0) > 0;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        className={`sidebar-list-item ${activeProjectId === p.id && activeView === "projects" ? "active" : ""}`}
+                        onClick={() => onSelectProject(p.id)}
+                        data-testid={`sidebar-project-${p.id}`}
+                      >
+                        <span
+                          className={`sidebar-type-dot ${hasRunning ? "dot-running" : "dot-project"}`}
+                          aria-hidden="true"
+                          title={hasRunning ? `${act?.runningThreads} running thread(s)` : "Pinned project"}
+                          data-testid="project-type-dot"
+                        />
+                        <span className="item-title">{p.name}</span>
+                        {hasRunning ? (
+                          <span
+                            className="sidebar-activity-pill running"
+                            title={`${act?.runningThreads} active thread(s) running`}
+                            data-testid={`project-activity-badge-${p.id}`}
+                          >
+                            {act?.runningThreads} live
+                          </span>
+                        ) : hasDraftPlans ? (
+                          <span
+                            className="sidebar-activity-pill pending"
+                            title={`${act?.pendingPlans} plan(s) awaiting approval`}
+                            data-testid={`project-activity-badge-${p.id}`}
+                          >
+                            {act?.pendingPlans} plan
+                          </span>
+                        ) : (
+                          <span className="sidebar-type-badge" aria-hidden="true">DIR</span>
+                        )}
+                      </button>
+                    );
+                  })}
                   {pinnedSessions.map((s) => {
                     const typeMeta = getSessionTypeMeta(s);
                     return (
@@ -330,10 +358,10 @@ export function ChatSidebar({
                         data-testid={`chat-item-${s.id}`}
                       >
                         <span
-                          className={`sidebar-type-dot dot-${typeMeta.kind}`}
+                          className={`sidebar-type-dot ${streamingSessionId === s.id ? "dot-running" : `dot-${typeMeta.kind}`}`}
                           aria-hidden="true"
-                          title={typeMeta.label}
-                          data-testid="session-type-dot"
+                          title={streamingSessionId === s.id ? "Streaming response" : typeMeta.label}
+                          data-testid={streamingSessionId === s.id ? `session-live-dot-${s.id}` : "session-type-dot"}
                         />
                         <button
                           type="button"
@@ -389,10 +417,10 @@ export function ChatSidebar({
                         data-testid={`chat-item-${s.id}`}
                       >
                         <span
-                          className={`sidebar-type-dot dot-${typeMeta.kind}`}
+                          className={`sidebar-type-dot ${streamingSessionId === s.id ? "dot-running" : `dot-${typeMeta.kind}`}`}
                           aria-hidden="true"
-                          title={typeMeta.label}
-                          data-testid="session-type-dot"
+                          title={streamingSessionId === s.id ? "Streaming response" : typeMeta.label}
+                          data-testid={streamingSessionId === s.id ? `session-live-dot-${s.id}` : "session-type-dot"}
                         />
                         <button
                           type="button"
