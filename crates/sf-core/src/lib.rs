@@ -10,7 +10,10 @@ pub use routines::{
     RoutineRegistry, RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, ScheduledRoutine,
 };
 pub use rules::{default_mcp_plugins, McpPlugin, WorkspaceRules};
-pub use session::{ChatSession, Checkpoint, MessageNode, Role, SessionError};
+pub use session::{
+    plan_checkpoint_rewind, ChatSession, Checkpoint, CheckpointKind, MessageNode, RestoreScope,
+    RewindReport, Role, SessionError, REWIND_EXTERNAL_SCOPE_NOTE,
+};
 pub use slots::{
     effective_max_output_tokens, DefaultChatSlot, ModelRef, ModelSlotsConfig,
     PersistentModeConfig, ProviderKind, ReasoningEffort, ReasoningEffortSetting, SpeechModelRef,

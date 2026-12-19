@@ -4,6 +4,7 @@ import { ChatSidebar } from "./components/ChatSidebar";
 import { CommandPalette, PaletteAction } from "./components/CommandPalette";
 import { Composer, SLASH_COMMANDS } from "./components/Composer";
 import { DictationHud } from "./components/DictationHud";
+import { RewindDrawer } from "./components/RewindDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SettingsModal } from "./components/SettingsModal";
 import {
@@ -20,6 +21,7 @@ import {
   fetchRecommendations,
   fetchRoutines,
   fetchWorkspaceRules,
+  planCheckpointRewind,
   routeTaskViaDecisionModel,
   runRoutineNow,
   streamChatCompletion,
@@ -39,11 +41,14 @@ import {
   ModelSlotsConfig,
   PreferencePriority,
   ProjectItem,
+  ChatCheckpoint,
+  DEFAULT_CONTEXT_WINDOW_TOKENS,
   effectiveMaxOutputTokens,
   REASONING_EFFORT_LABELS,
   ReasoningEffort,
   ReasoningEffortSetting,
   Recommendation,
+  RestoreScope,
   RoutineArtifact,
   RoutineCadence,
   RoutineSafetyPolicy,
@@ -325,6 +330,10 @@ export function App() {
   // Quick Search / Command Palette (Ctrl+K / Ctrl+P / Sidebar Search)
   const [paletteOpen, setPaletteOpen] = useState(false);
 
+  // Interactive Rewind Timeline Drawer + transparent status notice
+  const [rewindOpen, setRewindOpen] = useState(false);
+  const [rewindNotice, setRewindNotice] = useState<string | null>(null);
+
   const messagesEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -479,30 +488,103 @@ export function App() {
     );
   }, []);
 
-  const handleCreateCheckpoint = useCallback(() => {
-    if (!activeSession) return;
-    const count = activeSession.messages.length;
-    const cp = {
-      id: nextUid("cp"),
-      label: `Checkpoint #${activeSession.checkpoints.length + 1} (${count} msgs)`,
-      messageCount: count,
-      timestamp: nowLabel(),
-    };
-    updateActiveSession((s) => ({
-      ...s,
-      checkpoints: [...s.checkpoints, cp],
-    }));
-    return cp.label;
-  }, [activeSession, updateActiveSession]);
+  const handleCreateCheckpoint = useCallback(
+    (customLabel?: string) => {
+      if (!activeSession) return;
+      const count = activeSession.messages.length;
+      const lastMsg = activeSession.messages[count - 1];
+      const cp: ChatCheckpoint = {
+        id: nextUid("cp"),
+        label:
+          customLabel ??
+          `Checkpoint #${activeSession.checkpoints.length + 1} (${count} msgs)`,
+        kind: "manual",
+        preview: lastMsg
+          ? lastMsg.content.slice(0, 72) + (lastMsg.content.length > 72 ? "…" : "")
+          : "Start of conversation",
+        messageCount: count,
+        artifactSnapshot: activeArtifact ? { ...activeArtifact } : null,
+        timestamp: nowLabel(),
+      };
+      updateActiveSession((s) => ({
+        ...s,
+        checkpoints: [...s.checkpoints, cp],
+      }));
+      return cp.label;
+    },
+    [activeSession, activeArtifact, updateActiveSession]
+  );
 
-  const handleRewindCheckpoint = useCallback(() => {
-    if (!activeSession || activeSession.checkpoints.length === 0) return false;
-    const latest = activeSession.checkpoints[activeSession.checkpoints.length - 1];
+  const handleRewindToCheckpoint = useCallback(
+    async (checkpointId: string, scope: RestoreScope) => {
+      if (!activeSession) return false;
+      const idx = activeSession.checkpoints.findIndex((c) => c.id === checkpointId);
+      if (idx === -1) return false;
+      const target = activeSession.checkpoints[idx];
+      const checkpointsAfterTarget = Math.max(0, activeSession.checkpoints.length - (idx + 1));
+
+      stopActiveStream();
+      const report = await planCheckpointRewind({
+        current_message_count: activeSession.messages.length,
+        target_message_count: target.messageCount,
+        checkpoint_label: target.label,
+        scope,
+        checkpoints_after_target: checkpointsAfterTarget,
+      });
+
+      updateActiveSession((s) => ({
+        ...s,
+        messages: s.messages.slice(0, report.restored_message_count),
+        checkpoints: s.checkpoints.slice(0, idx + 1),
+        updatedAt: nowLabel(),
+      }));
+
+      if (report.restores_artifact) {
+        setActiveArtifact(target.artifactSnapshot ?? null);
+      }
+
+      setRewindOpen(false);
+      setRewindNotice(
+        `Rewound to "${report.checkpoint_label}" (${report.removed_message_count} msg${report.removed_message_count === 1 ? "" : "s"} removed${report.restores_artifact ? ", artifact restored" : ", artifact kept"}). ${report.external_scope_note}`
+      );
+      return true;
+    },
+    [activeSession, stopActiveStream, updateActiveSession]
+  );
+
+  const handleCompactSession = useCallback(() => {
+    if (!activeSession || activeSession.messages.length === 0) return false;
+    const count = activeSession.messages.length;
+    const userPrompts = activeSession.messages
+      .filter((m) => m.role === "user")
+      .map((m) => m.content.replace(/\s+/g, " ").trim().slice(0, 80));
+    const lastAssistant = [...activeSession.messages]
+      .reverse()
+      .find((m) => m.role === "assistant" && m.modelUsed !== "super-forge");
+    const recapLines = [
+      `Compacted ${count} messages into a context recap (project scope, reasoning effort, and persistent mode preserved):`,
+      ...(userPrompts.length > 0
+        ? [`- Topics covered: ${userPrompts.slice(-3).join(" | ")}`]
+        : []),
+      ...(lastAssistant
+        ? [`- Latest conclusion: ${lastAssistant.content.replace(/\s+/g, " ").trim().slice(0, 160)}`]
+        : []),
+    ];
     updateActiveSession((s) => ({
       ...s,
-      messages: s.messages.slice(0, latest.messageCount),
       updatedAt: nowLabel(),
+      checkpoints: [],
+      messages: [
+        {
+          id: nextUid("compact"),
+          role: "assistant",
+          content: recapLines.join("\n"),
+          modelUsed: "super-forge",
+          timestamp: nowLabel(),
+        },
+      ],
     }));
+    setRewindNotice(null);
     return true;
   }, [activeSession, updateActiveSession]);
 
@@ -763,8 +845,15 @@ export function App() {
       }
       if (cmd === "/clear") {
         stopActiveStream();
-        updateActiveSession((s) => ({ ...s, messages: [], updatedAt: nowLabel() }));
+        updateActiveSession((s) => ({ ...s, messages: [], checkpoints: [], updatedAt: nowLabel() }));
         setActiveArtifact(null);
+        setRewindNotice(null);
+        return;
+      }
+      if (cmd === "/compact") {
+        if (!handleCompactSession()) {
+          appendSystemNote("Nothing to compact in an empty chat.");
+        }
         return;
       }
       if (cmd === "/settings") {
@@ -791,10 +880,7 @@ export function App() {
         return;
       }
       if (cmd === "/rewind") {
-        const rewound = handleRewindCheckpoint();
-        if (!rewound) {
-          appendSystemNote("No checkpoints saved in this chat yet. Run /checkpoint first.");
-        }
+        setRewindOpen(true);
         return;
       }
       if (cmd === "/branch") {
@@ -849,6 +935,17 @@ export function App() {
     streamAbortRef.current = abortController;
     setIsStreaming(true);
 
+    const autoCheckpoint: ChatCheckpoint = {
+      id: nextUid("cp-auto"),
+      label: `Before prompt #${activeSession.messages.filter((m) => m.role === "user").length + 1}`,
+      kind: "auto_before_prompt",
+      preview: rawPrompt.slice(0, 72) + (rawPrompt.length > 72 ? "…" : ""),
+      messageCount: activeSession.messages.length,
+      artifactSnapshot: activeArtifact ? { ...activeArtifact } : null,
+      timestamp: nowLabel(),
+    };
+    setRewindNotice(null);
+
     setSessions((prev) =>
       prev.map((s) =>
         s.id === targetSessionId
@@ -856,6 +953,7 @@ export function App() {
               ...s,
               title: derivedTitle,
               updatedAt: nowLabel(),
+              checkpoints: [...s.checkpoints, autoCheckpoint],
               messages: [
                 ...s.messages,
                 userMsg,
@@ -1024,17 +1122,35 @@ export function App() {
       { id: "settings-mcp", label: "MCP Plugins", section: "Settings", onRun: () => openSettings("mcp") },
       { id: "branch", label: "Fork current chat branch", section: "Chat", onRun: () => { handleBranchSession(); } },
       { id: "checkpoint", label: "Save rewind checkpoint", section: "Chat", onRun: () => { handleCreateCheckpoint(); } },
+      { id: "rewind", label: "Open Rewind Timeline", section: "Chat", onRun: () => setRewindOpen(true) },
+      { id: "compact", label: "Compact conversation context (/compact)", section: "Chat", onRun: () => { handleCompactSession(); } },
       ...sessions.slice(0, 6).map((s) => ({
         id: `jump-${s.id}`,
         label: s.title,
         section: "Recents",
         onRun: () => {
           setActiveSessionId(s.id);
+          if (s.projectId) setActiveProjectId(s.projectId);
           setActiveView("chat");
+          setRewindNotice(null);
         },
       })),
     ],
-    [handleNewChat, openSettings, handleBranchSession, handleCreateCheckpoint, sessions]
+    [handleNewChat, openSettings, handleBranchSession, handleCreateCheckpoint, handleCompactSession, sessions]
+  );
+
+  const sessionContextTokens = useMemo(() => {
+    if (!activeSession || activeSession.messages.length === 0) return 0;
+    const est = activeSession.messages.reduce(
+      (sum, m) => sum + Math.max(12, Math.ceil(m.content.length / 4)),
+      0
+    );
+    return Math.max(est, totalTokens);
+  }, [activeSession, totalTokens]);
+
+  const contextUsagePct = Math.min(
+    100,
+    (sessionContextTokens / DEFAULT_CONTEXT_WINDOW_TOKENS) * 100
   );
 
   const isEmptyHome = activeView === "chat" && (activeSession?.messages.length ?? 0) === 0;
@@ -1057,8 +1173,11 @@ export function App() {
         onNewChat={handleNewChat}
         onSelectSession={(id) => {
           setActiveSessionId(id);
+          const target = sessions.find((s) => s.id === id);
+          if (target?.projectId) setActiveProjectId(target.projectId);
           setActiveView("chat");
           setActiveArtifact(null);
+          setRewindNotice(null);
         }}
         onTogglePinSession={handleTogglePinSession}
         onDeleteSession={handleDeleteSession}
@@ -1288,16 +1407,44 @@ export function App() {
                       const label = handleCreateCheckpoint();
                       if (label) appendSystemNote(`Saved ${label}.`);
                     }}
-                    title="Save rewind checkpoint"
+                    title="Save manual rewind checkpoint"
                     data-testid="checkpoint-btn"
                   >
                     Checkpoint
                   </button>
-                  {totalTokens > 0 && (
-                    <span className="token-pill">{totalTokens} tok</span>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => setRewindOpen(true)}
+                    title="Open Rewind timeline to restore any earlier checkpoint"
+                    data-testid="rewind-open-btn"
+                  >
+                    Rewind{activeSession.checkpoints.length > 0 ? ` (${activeSession.checkpoints.length})` : ""}
+                  </button>
+                  {sessionContextTokens > 0 && (
+                    <span
+                      className={`token-pill ${contextUsagePct >= 75 ? "warn" : ""}`}
+                      title={`Estimated context usage: ${sessionContextTokens.toLocaleString()} / ${DEFAULT_CONTEXT_WINDOW_TOKENS.toLocaleString()} tokens (run /compact to summarize)`}
+                      data-testid="context-budget-pill"
+                    >
+                      {sessionContextTokens} tok · {contextUsagePct < 0.1 ? "<0.1" : contextUsagePct.toFixed(1)}% ctx
+                    </span>
                   )}
                 </div>
               </header>
+
+              {rewindNotice && (
+                <div className="rewind-status-banner" role="status" data-testid="rewind-status-banner">
+                  <span>{rewindNotice}</span>
+                  <button
+                    type="button"
+                    className="ghost-btn"
+                    onClick={() => setRewindNotice(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+              )}
 
               <div className="messages-scroll" data-testid="messages-list">
                 <div className="messages-inner">
@@ -1464,6 +1611,17 @@ export function App() {
         open={paletteOpen}
         actions={paletteActions}
         onClose={() => setPaletteOpen(false)}
+      />
+
+      <RewindDrawer
+        open={rewindOpen}
+        checkpoints={activeSession?.checkpoints ?? []}
+        currentMessageCount={activeSession?.messages.length ?? 0}
+        onRewind={handleRewindToCheckpoint}
+        onCreateManualCheckpoint={() => {
+          handleCreateCheckpoint();
+        }}
+        onClose={() => setRewindOpen(false)}
       />
     </div>
   );

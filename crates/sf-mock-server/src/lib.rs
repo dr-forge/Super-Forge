@@ -19,8 +19,9 @@ use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sf_core::{
     default_mcp_plugins, effective_max_output_tokens, evaluate_routine_prompt_safety,
-    ReasoningEffort, ReasoningEffortSetting, RoutineArtifact, RoutineCadence, RoutineRegistry,
-    RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, WorkspaceRules,
+    plan_checkpoint_rewind, ReasoningEffort, ReasoningEffortSetting, RestoreScope, RewindReport,
+    RoutineArtifact, RoutineCadence, RoutineRegistry, RoutineRun, RoutineRunStatus,
+    RoutineSafetyPolicy, WorkspaceRules,
 };
 use sf_decision::{infer_reasoning_effort, resolve_reasoning_effort};
 use sf_dictation::pass_a_deterministic;
@@ -78,6 +79,7 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/routines/{id}/toggle", post(api_toggle_routine))
         .route("/api/routines/{id}/run", post(api_run_routine))
         .route("/api/decision/route", post(api_decision_route))
+        .route("/api/sessions/rewind-preview", post(api_rewind_preview))
         .route("/api/workspace/rules", get(api_workspace_rules))
         .layer(cors)
         .with_state(state)
@@ -466,6 +468,31 @@ async fn api_mcp_plugins() -> Json<serde_json::Value> {
     Json(serde_json::json!({
         "plugins": default_mcp_plugins()
     }))
+}
+
+#[derive(Deserialize)]
+struct RewindPreviewReq {
+    current_message_count: usize,
+    target_message_count: usize,
+    checkpoint_label: String,
+    #[serde(default = "default_restore_scope")]
+    scope: RestoreScope,
+    #[serde(default)]
+    checkpoints_after_target: usize,
+}
+
+fn default_restore_scope() -> RestoreScope {
+    RestoreScope::ConversationAndArtifacts
+}
+
+async fn api_rewind_preview(Json(req): Json<RewindPreviewReq>) -> Json<RewindReport> {
+    Json(plan_checkpoint_rewind(
+        req.current_message_count,
+        req.target_message_count,
+        req.checkpoint_label,
+        req.scope,
+        req.checkpoints_after_target,
+    ))
 }
 
 async fn api_workspace_rules() -> Json<WorkspaceRules> {
@@ -1057,5 +1084,35 @@ mod tests {
         assert_eq!(route_resp["persistent_mode"], true);
         assert_eq!(route_resp["base_max_tokens"], 16_384);
         assert_eq!(route_resp["max_tokens"], 32_768);
+    }
+
+    #[tokio::test]
+    async fn rewind_preview_endpoint_returns_transparent_scope_report() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+        let resp: serde_json::Value = client
+            .post(format!("{base_url}/api/sessions/rewind-preview"))
+            .json(&serde_json::json!({
+                "current_message_count": 6,
+                "target_message_count": 2,
+                "checkpoint_label": "Before prompt #2",
+                "scope": "conversation_and_artifacts",
+                "checkpoints_after_target": 2
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(resp["checkpoint_label"], "Before prompt #2");
+        assert_eq!(resp["restored_message_count"], 2);
+        assert_eq!(resp["removed_message_count"], 4);
+        assert_eq!(resp["pruned_checkpoint_count"], 2);
+        assert_eq!(resp["restores_artifact"], true);
+        assert!(resp["external_scope_note"]
+            .as_str()
+            .unwrap()
+            .contains("External shell commands"));
     }
 }

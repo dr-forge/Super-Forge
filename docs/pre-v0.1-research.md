@@ -74,3 +74,27 @@
      - [openai/codex — `codex-rs/core/templates/persistent_mode.md`](https://github.com/openai/codex/blob/f1433fc71f2062ae3c007a03d7ff549bc582d386/codex-rs/core/templates/persistent_mode.md)
      - [Kanaries — Codex Persistent Mode: How to Turn It On With GPT-6.3 Astra, and What It Costs (Tested, Dec 13 2026)](https://docs.kanaries.net/topics/AICoding/codex-persistent-mode)
    - **Super Forge response**: Implemented local-first **Persistent Mode** across `sf-core`, `sf-decision`, `sf-mock-server`, `src-tauri`, and the desktop UI (`∞ Persistent` inline footer toggle + `/persistent` slash command), injecting the persistent-execution system directive, **strictly doubling `max_tokens` (2x)** across every reasoning effort tier, and reporting active persistent status + doubled token budget in reply telemetry.
+
+---
+
+## 5. Hourly Pass Research Updates — Dec 18, 2026 (5:00 PM PST)
+
+1. **Prompt-Level Checkpointing & Transparent Rewind Scope (Claude Code `/rewind` — r/ClaudeAI & r/buildinpublic, 2026)**
+   - Users love that Claude Code automatically checkpoints every prompt so they can rewind back multiple turns when an earlier assumption went off-track ("The AI's mistake wasn't its last answer, it was three answers ago"), restoring conversation, artifacts/state, or both.
+   - However, users strongly criticize opaque rewind UX when it is not obvious what rewind actually restores vs. leaves untouched (specifically, external shell commands and filesystem side effects are not undone).
+   - Sources:
+     - [r/ClaudeAI — Claude Code's /rewind isn't an undo button. It doesn't track bash, and that's the half that bites.](https://www.reddit.com/r/ClaudeAI/comments/1u8cgpc/claude_codes_rewind_isnt_an_undo_button_it_doesnt/)
+     - [r/buildinpublic — The AI's mistake wasn't its last answer, it was three answers ago.](https://www.reddit.com/r/buildinpublic/comments/1xqudvs/the_ais_mistake_wasnt_its_last_answer_it_was/)
+   - **Super Forge response**: Shipped end-to-end **Interactive Checkpoint & Rewind Timeline** across `sf-core`, `sf-mock-server`, `src-tauri`, and the desktop `RewindDrawer` — auto-checkpointing before every prompt alongside manual checkpoints, letting users pick any earlier checkpoint with selectable restore scope (`Conversation + Artifact` vs `Conversation only`), pruning later checkpoints cleanly, and displaying an explicit transparent scope notice explaining that external shell commands and disk edits are not reverted.
+
+2. **Reasoning Effort Silently Resetting on New Sessions (Claude Code Desktop — Zenn, Dec 14 2026 / GitHub #106142)**
+   - Desktop users documented recurring frustration in Claude Code Desktop where reasoning effort silently drops back to `medium` when starting a new session (open GitHub issue `#106142`), forcing repeated manual re-selection.
+   - Source: [Zenn — 5 frustrating behaviors in Claude Code Desktop as of Dec 2026](https://zenn.dev/mohhh_ok/articles/2026-12-claude-code-desktop-known-issues)
+   - **Super Forge response**: Verified and locked in persistence of `reasoningEffort` and `persistentMode` across new chats and reloads, and fixed sidebar/palette session switching to sync the below-composer project selector to the selected session's `projectId` without resetting effort or persistent settings.
+
+3. **Live Context Window Indicator & Mid-Task `/compact` (Claude Code — Claude Help Center, Dec 10 2026 & The New Stack)**
+   - Users rely on a live context-window fullness indicator plus a `/compact` command to summarize long mid-task threads into a concise recap without losing project context or hitting quality degradation.
+   - Sources:
+     - [Claude Help Center — Models, usage, and limits in Claude Code](https://support.claude.com/en/articles/14552983-models-usage-and-limits-in-claude-code)
+     - [The New Stack — Claude Code will now summarize your session at 400K tokens instead of 1M](https://thenewstack.io/claude-code-400k-autocompact/)
+   - **Super Forge response**: Upgraded the active chat header token pill into a live context-window meter (`{tokens} tok · {pct}% ctx`) and added the `/compact` slash command & Command Palette action to condense long threads while preserving project scope, reasoning effort, and persistent mode.
