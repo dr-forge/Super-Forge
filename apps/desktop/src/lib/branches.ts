@@ -155,3 +155,69 @@ export function activeBranchMessages(
   const byId = new Map(messages.map((m) => [m.id, m]));
   return view.active_path.map((id) => byId.get(id)).filter((m): m is ChatMessageItem => Boolean(m));
 }
+
+/**
+ * Sanitizes a session's messages and activeHeadId before writing to localStorage or after hydrating:
+ * 1. Strips empty streaming placeholder messages (streaming && !content).
+ * 2. Walks activeHeadId back through parentId to the nearest surviving ancestor on the SAME branch
+ *    so reload never jumps to a different sibling branch.
+ * 3. Clears streaming=false on any surviving partially-streamed message so its action bar is never
+ *    permanently locked out after reload.
+ */
+export function sanitizeMessagesForStorage(
+  messages: ChatMessageItem[],
+  activeHeadId: string | null | undefined
+): { messages: ChatMessageItem[]; activeHeadId: string | null } {
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const droppedIds = new Set<string>();
+  const kept: ChatMessageItem[] = [];
+
+  for (const m of messages) {
+    if (m.streaming && !m.content.trim()) {
+      droppedIds.add(m.id);
+      continue;
+    }
+    kept.push(m.streaming ? { ...m, streaming: false } : m);
+  }
+
+  const keptIds = new Set(kept.map((m) => m.id));
+  let resolvedHead: string | null = activeHeadId ?? null;
+
+  if (resolvedHead && !keptIds.has(resolvedHead)) {
+    const seen = new Set<string>();
+    let cursor: string | null | undefined = resolvedHead;
+    let found: string | null = null;
+    while (cursor && !seen.has(cursor)) {
+      seen.add(cursor);
+      const node = byId.get(cursor);
+      if (!node) break;
+      const parent = node.parentId ?? null;
+      if (parent && keptIds.has(parent)) {
+        found = parent;
+        break;
+      }
+      cursor = parent;
+    }
+    resolvedHead = found ?? (kept.length > 0 ? kept[kept.length - 1].id : null);
+  }
+
+  // Re-parent any child whose direct parent was stripped as an empty placeholder
+  const finalMessages =
+    droppedIds.size === 0
+      ? kept
+      : kept.map((m) => {
+          if (!m.parentId || !droppedIds.has(m.parentId)) return m;
+          let cursor: string | null | undefined = m.parentId;
+          const seen = new Set<string>();
+          while (cursor && droppedIds.has(cursor) && !seen.has(cursor)) {
+            seen.add(cursor);
+            cursor = byId.get(cursor)?.parentId ?? null;
+          }
+          return { ...m, parentId: cursor && keptIds.has(cursor) ? cursor : null };
+        });
+
+  return {
+    messages: finalMessages,
+    activeHeadId: resolvedHead,
+  };
+}

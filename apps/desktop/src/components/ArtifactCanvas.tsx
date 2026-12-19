@@ -37,6 +37,37 @@ function buildSuggestedPolish(source: string): string {
   return next.join("\n");
 }
 
+function buildCanvasQuickAction(
+  source: string,
+  action: "comments" | "simplify" | "harden"
+): string {
+  const lines = source.split("\n");
+  if (action === "comments") {
+    const next = [...lines];
+    if (!next[0]?.startsWith("// Doc:") && !next[0]?.startsWith("# Doc:")) {
+      const prefix = next[0]?.trimStart().startsWith("#") ? "# Doc:" : "// Doc:";
+      next.unshift(`${prefix} Annotated for readability and maintenance`);
+    }
+    return next.join("\n");
+  }
+  if (action === "simplify") {
+    const compacted = lines.filter((line, idx) => {
+      if (line.trim() !== "") return true;
+      return idx > 0 && lines[idx - 1].trim() !== "";
+    });
+    if (compacted.join("\n") !== source) return compacted.join("\n");
+    return [...compacted, "// Simplified whitespace & structure"].join("\n");
+  }
+  // harden
+  const next = [...lines];
+  const guardNote = "// Hardened: validate inputs, handle errors explicitly, and keep outputs deterministic";
+  if (!next.some((l) => l.includes("Hardened:"))) {
+    next.push("");
+    next.push(guardNote);
+  }
+  return next.join("\n");
+}
+
 export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
   title,
   code,
@@ -59,6 +90,11 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
     setDiffError(null);
     setMode("view");
   }, [title, code]);
+
+  // Clear stale diff status notices when switching to a different artifact.
+  useEffect(() => {
+    setDiffNotice(null);
+  }, [title]);
 
   const handleCopy = async () => {
     try {
@@ -95,6 +131,14 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
     const proposed = buildSuggestedPolish(code);
     void openDiffForProposed(proposed);
   };
+
+  const handleQuickAction = (action: "comments" | "simplify" | "harden") => {
+    const proposed = buildCanvasQuickAction(code, action);
+    void openDiffForProposed(proposed);
+  };
+
+  const lineCount = code ? code.split("\n").length : 0;
+  const charCount = code.length;
 
   const handleReviewDraftDiff = () => {
     void openDiffForProposed(draft);
@@ -165,6 +209,42 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
             data-testid="close-artifact-btn"
           >
             ×
+          </button>
+        </div>
+      </div>
+
+      {/* Canvas Quick-Action Shortcuts (reviewable via inline hunk diff) */}
+      <div className="artifact-quick-bar" data-testid="artifact-quick-bar">
+        <span className="artifact-meta" data-testid="artifact-meta">
+          {lineCount} line{lineCount === 1 ? "" : "s"} · {charCount.toLocaleString()} chars
+        </span>
+        <div className="artifact-quick-actions">
+          <button
+            type="button"
+            className="subtle-btn artifact-quick-btn"
+            onClick={() => handleQuickAction("comments")}
+            disabled={loadingDiff}
+            data-testid="artifact-quick-comments"
+          >
+            Add Comments
+          </button>
+          <button
+            type="button"
+            className="subtle-btn artifact-quick-btn"
+            onClick={() => handleQuickAction("simplify")}
+            disabled={loadingDiff}
+            data-testid="artifact-quick-simplify"
+          >
+            Simplify
+          </button>
+          <button
+            type="button"
+            className="subtle-btn artifact-quick-btn"
+            onClick={() => handleQuickAction("harden")}
+            disabled={loadingDiff}
+            data-testid="artifact-quick-harden"
+          >
+            Harden
           </button>
         </div>
       </div>

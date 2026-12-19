@@ -28,6 +28,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/compare", description: "Compare 2–4 models side-by-side on the same prompt" },
   { command: "/run", description: "Open Sandboxed Command Runner & Safety Gate (/run <cmd>)" },
   { command: "/queue", description: "Queue a follow-up prompt, or pause/resume/clear (/queue <text>)" },
+  { command: "/usage", description: "Open transparent Usage, Token & Cost Ledger with daily budget alerts" },
   { command: "/settings", description: "Open Settings" },
 ];
 

@@ -28,6 +28,7 @@ use sf_core::{
     run_simulated_comparison, ComparisonSimOptions, ModelComparisonReport, compact_context,
     compute_context_budget, CompactionRequest, CompactionResult, ContextBudget,
     ContextBudgetRequest, PromptQueue, PromptQueueSnapshot, QueueError, QueuedPrompt,
+    RecordUsageInput, UsageError, UsageLedger, UsageSummary,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
@@ -48,6 +49,7 @@ pub struct MockServerState {
     pub routines: Arc<Mutex<RoutineRegistry>>,
     pub skills: Arc<Mutex<SkillRegistry>>,
     pub prompt_queue: Arc<Mutex<PromptQueue>>,
+    pub usage_ledger: Arc<Mutex<UsageLedger>>,
 }
 
 impl Default for MockServerState {
@@ -67,6 +69,7 @@ impl Default for MockServerState {
             routines: Arc::new(Mutex::new(RoutineRegistry::default_seeded(now_ms))),
             skills: Arc::new(Mutex::new(SkillRegistry::default_seeded())),
             prompt_queue: Arc::new(Mutex::new(PromptQueue::new())),
+            usage_ledger: Arc::new(Mutex::new(UsageLedger::new())),
         }
     }
 }
@@ -122,6 +125,10 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/sessions/{session_id}/queue/pop-latest", post(api_queue_pop_latest))
         .route("/api/sessions/{session_id}/queue/take/{item_id}", post(api_queue_take))
         .route("/api/sessions/{session_id}/queue/pause", post(api_queue_pause))
+        .route("/api/usage", get(api_usage_summary).delete(api_usage_clear))
+        .route("/api/usage/record", post(api_usage_record))
+        .route("/api/usage/budget", post(api_usage_budget))
+        .route("/api/usage/export.csv", get(api_usage_export_csv))
         .layer(cors)
         .with_state(state)
 }
@@ -1347,6 +1354,81 @@ async fn api_queue_clear(
     Json(guard.list(&session_id))
 }
 
+
+#[derive(Debug, Deserialize)]
+struct UsageQuery {
+    #[serde(default)]
+    session_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UsageBudgetReq {
+    daily_budget_usd: f64,
+    warn_at_percent: u8,
+}
+
+fn usage_err(err: UsageError) -> ApiError {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+}
+
+async fn api_usage_summary(
+    State(state): State<MockServerState>,
+    Query(query): Query<UsageQuery>,
+) -> Json<UsageSummary> {
+    let guard = state.usage_ledger.lock().unwrap();
+    Json(guard.summarize(query.session_id.as_deref()))
+}
+
+async fn api_usage_record(
+    State(state): State<MockServerState>,
+    Json(mut req): Json<RecordUsageInput>,
+) -> Result<Json<UsageSummary>, ApiError> {
+    if req.timestamp_ms == 0 {
+        req.timestamp_ms = now_epoch_ms();
+    }
+    let sid = req.session_id.clone();
+    let mut guard = state.usage_ledger.lock().unwrap();
+    guard.record(req).map_err(usage_err)?;
+    Ok(Json(guard.summarize(Some(&sid))))
+}
+
+async fn api_usage_budget(
+    State(state): State<MockServerState>,
+    Json(req): Json<UsageBudgetReq>,
+) -> Result<Json<UsageSummary>, ApiError> {
+    let mut guard = state.usage_ledger.lock().unwrap();
+    guard
+        .set_budget(req.daily_budget_usd, req.warn_at_percent)
+        .map_err(usage_err)?;
+    Ok(Json(guard.summarize(None)))
+}
+
+async fn api_usage_clear(
+    State(state): State<MockServerState>,
+    Query(query): Query<UsageQuery>,
+) -> Json<UsageSummary> {
+    let mut guard = state.usage_ledger.lock().unwrap();
+    guard.clear(query.session_id.as_deref());
+    Json(guard.summarize(query.session_id.as_deref()))
+}
+
+async fn api_usage_export_csv(
+    State(state): State<MockServerState>,
+    Query(query): Query<UsageQuery>,
+) -> Response {
+    let guard = state.usage_ledger.lock().unwrap();
+    let csv = guard.export_csv(query.session_id.as_deref());
+    (
+        StatusCode::OK,
+        [(header::CONTENT_TYPE, "text/csv; charset=utf-8")],
+        csv,
+    )
+        .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2414,4 +2496,87 @@ mod tests {
             .unwrap();
         assert_eq!(cleared.count, 0);
     }
+
+    #[tokio::test]
+    async fn usage_ledger_endpoints_record_budget_export_and_clear() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        // Set a small daily budget so cloud usage triggers warning/exceeded
+        let budget_resp = client
+            .post(format!("{base_url}/api/usage/budget"))
+            .json(&serde_json::json!({
+                "daily_budget_usd": 0.05,
+                "warn_at_percent": 75
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(budget_resp.status(), StatusCode::OK);
+
+        // Record local event (zero cost, non-zero savings)
+        let local_resp = client
+            .post(format!("{base_url}/api/usage/record"))
+            .json(&serde_json::json!({
+                "session_id": "s-usage",
+                "model_id": "qwen2.5-coder-7b-q4",
+                "source": "chat",
+                "prompt_tokens": 800,
+                "completion_tokens": 400,
+                "latency_ms": 250
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(local_resp.status(), StatusCode::OK);
+        let summary: UsageSummary = local_resp.json().await.unwrap();
+        assert_eq!(summary.total_events, 1);
+        assert_eq!(summary.local_events, 1);
+        assert_eq!(summary.total_cost_usd, 0.0);
+        assert!(summary.estimated_cloud_savings_usd > 0.0);
+
+        // Record cloud event exceeding $0.05 budget
+        let cloud_resp = client
+            .post(format!("{base_url}/api/usage/record"))
+            .json(&serde_json::json!({
+                "session_id": "s-usage",
+                "model_id": "claude-sonnet-4",
+                "source": "compare",
+                "prompt_tokens": 1000,
+                "completion_tokens": 4000,
+                "latency_ms": 620
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cloud_resp.status(), StatusCode::OK);
+        let summary2: UsageSummary = cloud_resp.json().await.unwrap();
+        assert_eq!(summary2.total_events, 2);
+        assert_eq!(summary2.cloud_events, 1);
+        assert_eq!(summary2.budget_status, sf_core::BudgetStatus::Exceeded);
+
+        // CSV export contains both models
+        let csv_text = client
+            .get(format!("{base_url}/api/usage/export.csv?session_id=s-usage"))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        assert!(csv_text.contains("qwen2.5-coder-7b-q4"));
+        assert!(csv_text.contains("claude-sonnet-4"));
+
+        // Clear session usage
+        let cleared: UsageSummary = client
+            .delete(format!("{base_url}/api/usage?session_id=s-usage"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(cleared.total_events, 0);
+    }
+
 }
