@@ -4,11 +4,13 @@ import {
   ModelRef,
   ProjectItem,
   ReasoningEffortSetting,
+  SkillDefinition,
 } from "../types/domain";
 
 export interface SlashCommandItem {
   command: string;
   description: string;
+  badge?: string;
 }
 
 export const SLASH_COMMANDS: SlashCommandItem[] = [
@@ -21,6 +23,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/plan", description: "Toggle Read-Only Plan Mode (plan first, approve before executing)" },
   { command: "/persistent", description: "Toggle Persistent Mode (2x max output tokens)" },
   { command: "/scheduled", description: "Open local Scheduled Routines" },
+  { command: "/skills", description: "Open Custom Skills & Slash Commands library" },
   { command: "/settings", description: "Open Settings" },
 ];
 
@@ -58,6 +61,7 @@ interface ComposerProps {
   onTriggerDictation: () => void;
   liveSessionActive: boolean;
   onTriggerLiveMode: () => void;
+  skills?: SkillDefinition[];
 }
 
 export function Composer({
@@ -87,12 +91,21 @@ export function Composer({
   onTriggerDictation,
   liveSessionActive,
   onTriggerLiveMode,
+  skills = [],
 }: ComposerProps) {
   const [attachMenuOpen, setAttachMenuOpen] = useState(false);
 
   const slashOpen = value.startsWith("/") && !value.includes(" ");
+  const allSlashItems: SlashCommandItem[] = [
+    ...SLASH_COMMANDS,
+    ...skills.map((s) => ({
+      command: s.command,
+      description: s.description,
+      badge: s.scope,
+    })),
+  ];
   const filteredCommands = slashOpen
-    ? SLASH_COMMANDS.filter((c) => c.command.startsWith(value.toLowerCase()))
+    ? allSlashItems.filter((c) => c.command.startsWith(value.toLowerCase()))
     : [];
 
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -117,6 +130,7 @@ export function Composer({
             >
               <span className="slash-cmd">{item.command}</span>
               <span className="slash-desc">{item.description}</span>
+              {item.badge && <span className="slash-badge">{item.badge}</span>}
             </button>
           ))}
         </div>

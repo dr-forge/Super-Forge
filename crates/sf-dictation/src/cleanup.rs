@@ -53,6 +53,30 @@ pub fn pass_a_deterministic(raw: &str, custom_dictionary: &HashMap<String, Strin
     lines.join("\n").trim().to_string()
 }
 
+fn is_token_affix_punct(c: char) -> bool {
+    matches!(
+        c,
+        ',' | '.' | '?' | '!' | ';' | ':' | '"' | '\'' | '(' | ')' | '[' | ']' | '{' | '}'
+    )
+}
+
+fn split_token_affixes(token: &str) -> (&str, &str, &str) {
+    let start = token
+        .char_indices()
+        .find(|(_, c)| !is_token_affix_punct(*c))
+        .map(|(i, _)| i)
+        .unwrap_or(token.len());
+    let rest = &token[start..];
+    let end_in_rest = rest
+        .char_indices()
+        .rev()
+        .find(|(_, c)| !is_token_affix_punct(*c))
+        .map(|(i, c)| i + c.len_utf8())
+        .unwrap_or(0);
+    let end = start + end_in_rest;
+    (&token[..start], &token[start..end], &token[end..])
+}
+
 fn clean_line(line: &str, custom_dictionary: &HashMap<String, String>) -> String {
     let raw_tokens: Vec<&str> = line.split_whitespace().collect();
     let mut kept: Vec<String> = Vec::with_capacity(raw_tokens.len());
@@ -63,8 +87,8 @@ fn clean_line(line: &str, custom_dictionary: &HashMap<String, String>) -> String
         .collect();
 
     for (idx, token) in raw_tokens.iter().enumerate() {
-        let stripped = token.trim_matches(|c: char| matches!(c, ',' | '.' | '?' | '!' | ';' | ':'));
-        let lower = stripped.to_lowercase();
+        let (leading_punct, core, trailing_punct) = split_token_affixes(token);
+        let lower = core.to_lowercase();
 
         if matches!(lower.as_str(), "um" | "uh" | "er" | "ah" | "umm" | "uhh") {
             continue;
@@ -73,24 +97,27 @@ fn clean_line(line: &str, custom_dictionary: &HashMap<String, String>) -> String
             continue;
         }
 
-        let trailing_punct: String = token
-            .chars()
-            .rev()
-            .take_while(|c| matches!(c, ',' | '.' | '?' | '!' | ';' | ':'))
-            .collect::<String>()
-            .chars()
-            .rev()
-            .collect();
         let word = if let Some(replacement) = dict_lower.get(&lower) {
-            format!("{}{}", replacement, trailing_punct)
+            format!("{}{}{}", leading_punct, replacement, trailing_punct)
         } else {
             (*token).to_string()
         };
 
-        if let Some(prev) = kept.last() {
+        if let Some(prev) = kept.last_mut() {
             let prev_core = prev.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
             let curr_core = word.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
             if !curr_core.is_empty() && prev_core == curr_core {
+                let (_, _, curr_trail) = split_token_affixes(&word);
+                if !curr_trail.is_empty() {
+                    let prev_has_terminal = prev.ends_with('.') || prev.ends_with('?') || prev.ends_with('!');
+                    let curr_has_terminal = curr_trail.contains('.') || curr_trail.contains('?') || curr_trail.contains('!');
+                    if !prev_has_terminal && curr_has_terminal {
+                        let trimmed_prev = prev.trim_end_matches(|c: char| matches!(c, ',' | ';' | ':'));
+                        *prev = format!("{}{}", trimmed_prev, curr_trail);
+                    } else if !prev.ends_with(|c: char| is_token_affix_punct(c)) {
+                        prev.push_str(curr_trail);
+                    }
+                }
                 continue;
             }
         }
@@ -317,5 +344,26 @@ mod tests {
         let raw = "um? is superforge? ready for superforge! uh! yes";
         let cleaned = pass_a_deterministic(raw, &dict);
         assert_eq!(cleaned, "is Super Forge? ready for Super Forge! yes");
+    }
+
+    #[test]
+    fn pass_a_dictionary_preserves_quotes_parens_and_leading_punctuation() {
+        let mut dict = HashMap::new();
+        dict.insert("superforge".into(), "Super Forge".into());
+
+        let raw = r#"Check "(superforge)" and "superforge", plus [superforge]."#;
+        let cleaned = pass_a_deterministic(raw, &dict);
+        assert_eq!(
+            cleaned,
+            r#"Check "(Super Forge)" and "Super Forge", plus [Super Forge]."#
+        );
+    }
+
+    #[test]
+    fn pass_a_repeat_collapse_preserves_terminal_punctuation_after_filler() {
+        let dict = HashMap::new();
+        let raw = "Ship it, um, it. Did it pass, uh, pass?";
+        let cleaned = pass_a_deterministic(raw, &dict);
+        assert_eq!(cleaned, "Ship it. Did it pass?");
     }
 }

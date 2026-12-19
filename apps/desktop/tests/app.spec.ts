@@ -629,4 +629,75 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("projects-view")).toBeVisible();
     await expect(page.getByTestId("project-card-status-proj-sf")).toContainText("1 draft plan");
   });
+
+  test("Custom Skills & Slash Commands CRUD, composer autocomplete, and $ARGUMENTS expansion", async ({ page }) => {
+    await page.goto("/");
+
+    // Open Skills library from sidebar
+    await page.getByTestId("nav-skills").click();
+    await expect(page.getByTestId("skills-view")).toBeVisible();
+    await expect(page.getByTestId("skill-card-review")).toBeVisible();
+
+    // Reserved built-in command is rejected with inline error
+    await page.getByTestId("skill-command-input").fill("/plan");
+    await page.getByTestId("skill-name-input").fill("Conflict");
+    await page.getByTestId("skill-template-input").fill("Do $ARGUMENTS");
+    await page.getByTestId("create-skill-btn").click();
+    await expect(page.getByTestId("skill-form-error")).toContainText("reserved");
+
+    // Create a custom project skill with $ARGUMENTS
+    await page.getByTestId("skill-command-input").fill("/sec-audit");
+    await page.getByTestId("skill-name-input").fill("Security Audit");
+    await page.getByTestId("skill-desc-input").fill("Audit auth and SQL paths");
+    await page.getByTestId("skill-tags-input").fill("security, review");
+    await page.getByTestId("skill-template-input").fill("Audit $ARGUMENTS for injection and privilege escalation.");
+    await page.getByTestId("create-skill-btn").click();
+    await expect(page.getByTestId("skill-card-sec-audit")).toBeVisible();
+
+    // Click "Use in Chat" -> returns to chat with "/sec-audit " prefilled
+    await page.getByTestId("use-skill-sec-audit").click();
+    await expect(page.getByTestId("prompt-input")).toHaveValue("/sec-audit ");
+
+    // Typing "/sec" shows the custom skill in the inline slash autocomplete popover
+    await page.getByTestId("prompt-input").fill("/sec");
+    await expect(page.getByTestId("slash-popover")).toBeVisible();
+    await expect(page.getByTestId("slash-popover")).toContainText("/sec-audit");
+
+    // Invoke with arguments -> expands $ARGUMENTS and tags the message with the skill badge
+    await page.getByTestId("prompt-input").fill("/sec-audit crates/sf-core/src/skills.rs");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-skill-badge")).toContainText("Skill /sec-audit");
+    await expect(page.getByTestId("message-user").first()).toContainText(
+      "Audit crates/sf-core/src/skills.rs for injection and privilege escalation."
+    );
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    // Clean up custom skill via Delete button
+    await page.getByTestId("nav-skills").click();
+    await page.getByTestId("delete-skill-sec-audit").click();
+    await expect(page.getByTestId("skill-card-sec-audit")).toBeHidden();
+  });
+
+  test("Per-session Chat vs Code runtime badges stay unmistakable across sidebar and chat header", async ({ page }) => {
+    await page.goto("/");
+
+    // Start a Regular Chat session
+    await page.getByTestId("prompt-input").fill("Brainstorm launch copy");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+    await expect(page.getByTestId("chat-mode-toggle")).toHaveText("Chat");
+
+    // Switch to Code mode in-place -> updates header to "Code · Local" and sidebar badge to "Code"
+    await page.getByTestId("chat-mode-toggle").click();
+    await expect(page.getByTestId("chat-mode-toggle")).toHaveText("Code");
+    const firstChatItem = page.locator('[data-testid^="chat-item-"]').first();
+    await expect(firstChatItem.locator('[data-testid^="chat-mode-badge-"]')).toHaveText("Code");
+
+    // Create a new Chat-mode thread and confirm switching back restores the Code thread's environment
+    await page.getByTestId("mode-chat-btn").click();
+    await page.getByTestId("new-chat-btn").click();
+    await page.getByTestId("prompt-input").fill("Second plain chat thread");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("chat-mode-toggle")).toHaveText("Chat");
+  });
 });

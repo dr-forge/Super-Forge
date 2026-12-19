@@ -16,6 +16,7 @@ interface ChatSidebarProps {
   projectActivity?: Record<string, ProjectActivitySummary>;
   routineCount: number;
   artifactCount: number;
+  skillCount?: number;
   onNewChat: () => void;
   onSelectSession: (id: string) => void;
   onTogglePinSession: (id: string) => void;
@@ -65,6 +66,7 @@ export function ChatSidebar({
   projectActivity,
   routineCount,
   artifactCount,
+  skillCount = 0,
   onNewChat,
   onSelectSession,
   onTogglePinSession,
@@ -252,6 +254,20 @@ export function ChatSidebar({
 
         <button
           type="button"
+          className={`sidebar-nav-item ${activeView === "skills" ? "active" : ""}`}
+          onClick={() => onSelectView("skills")}
+          data-testid="nav-skills"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+            <polyline points="4 17 10 11 4 5" />
+            <line x1="12" y1="19" x2="20" y2="19" />
+          </svg>
+          <span>Skills</span>
+          {skillCount > 0 && <span className="nav-count">{skillCount}</span>}
+        </button>
+
+        <button
+          type="button"
           className={`sidebar-nav-item ${activeView === "plugins" ? "active" : ""}`}
           onClick={() => onSelectView("plugins")}
           data-testid="nav-plugins"
@@ -371,6 +387,13 @@ export function ChatSidebar({
                           <span className="chat-list-title">{s.title}</span>
                         </button>
                         <span
+                          className={`chat-mode-badge mode-${s.mode ?? "chat"}`}
+                          data-testid={`chat-mode-badge-${s.id}`}
+                          title={s.mode === "code" ? "Code · Local Workspace session" : "Regular Chat session"}
+                        >
+                          {s.mode === "code" ? "Code" : "Chat"}
+                        </span>
+                        <span
                           className="chat-meta-pill"
                           data-testid={`chat-msg-count-${s.id}`}
                           title={`${s.messages.length} messages`}
@@ -432,6 +455,13 @@ export function ChatSidebar({
                             <span className="chat-branch-pill">{s.branchName}</span>
                           )}
                         </button>
+                        <span
+                          className={`chat-mode-badge mode-${s.mode ?? "chat"}`}
+                          data-testid={`chat-mode-badge-${s.id}`}
+                          title={s.mode === "code" ? "Code · Local Workspace session" : "Regular Chat session"}
+                        >
+                          {s.mode === "code" ? "Code" : "Chat"}
+                        </span>
                         <span
                           className="chat-meta-pill"
                           data-testid={`chat-msg-count-${s.id}`}
