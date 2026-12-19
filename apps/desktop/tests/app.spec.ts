@@ -2708,4 +2708,94 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("artifact-diff-notice")).toContainText("Exported");
     await expect(page.getByTestId("artifact-diff-notice")).toContainText(".md");
   });
+
+  test("Local-First Audio Overview Studio (/audio): generate Brief/Deep Dive, Interactive Q&A, WebVTT export, and Canvas handoff", async ({
+    page,
+  }) => {
+    await page.goto("/");
+    await expect(page.getByTestId("prompt-input")).toBeVisible();
+
+    // Open via Command Palette (Ctrl+K)
+    await page.keyboard.press("Control+k");
+    await expect(page.getByTestId("command-palette")).toBeVisible();
+    await page.getByTestId("palette-input").fill("/audio");
+    await page.keyboard.press("Enter");
+
+    const drawer = page.getByTestId("audio-overview-drawer");
+    await expect(drawer).toBeVisible();
+
+    // Configure Deep Dive + Study Guide and generate locally
+    await page.getByTestId("audio-title-input").fill("Pass 27 Architecture Briefing");
+    await page.getByTestId("audio-format-select").selectOption("deep_dive");
+    await page.getByTestId("audio-style-select").selectOption("study_guide");
+    await page.getByTestId("audio-focus-input").fill("Highlight local-first throughput");
+    await page.getByTestId("audio-generate-btn").click();
+
+    await expect(page.getByTestId("audio-overview-output")).toBeVisible();
+    await expect(page.getByTestId("audio-cast-list")).toContainText("Maya");
+    await expect(page.getByTestId("audio-cast-list")).toContainText("Leo");
+    await expect(page.getByTestId("audio-turns-list")).toContainText("Local-First Workspace Architecture");
+
+    // Step through playback transport
+    await page.getByTestId("audio-next-turn-btn").click();
+    await expect(drawer).toContainText("Turn 2 /");
+
+    // Ask an interactive follow-up question grounded in local sources
+    await page
+      .getByTestId("audio-qa-input")
+      .fill("What throughput do on-device Q4 models achieve?");
+    await page.getByTestId("audio-qa-submit-btn").click();
+    await expect(page.getByTestId("audio-overview-notice")).toContainText(
+      "Hosts answered your question with local source citations"
+    );
+    await expect(page.getByTestId("audio-turns-list")).toContainText("45 tokens per second");
+
+    // Export WebVTT captions & Markdown script
+    const vttDl = page.waitForEvent("download");
+    await page.getByTestId("audio-export-vtt-btn").click();
+    expect((await vttDl).suggestedFilename()).toMatch(/\.vtt$/);
+    await expect(page.getByTestId("audio-overview-notice")).toContainText(".vtt");
+
+    // 1-click Open in Artifact Canvas
+    await page.getByTestId("audio-send-canvas-btn").click();
+    await expect(drawer).toBeHidden();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await expect(page.getByTestId("artifact-canvas")).toContainText("# Pass 27 Architecture Briefing");
+    await expect(page.getByTestId("artifact-canvas")).toContainText("## Interactive Q&A");
+  });
+
+  test("Usage & Cost Ledger Per-Workflow Daily Caps & Budget Share isolation", async ({ page }) => {
+    await page.goto("/");
+
+    // Generate an Audio Overview first so audio_overview workflow is recorded in the Usage Ledger
+    await page.getByTestId("prompt-input").fill("/audio");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("audio-overview-drawer")).toBeVisible();
+    await page.getByTestId("audio-generate-btn").click();
+    await expect(page.getByTestId("audio-overview-output")).toBeVisible();
+    await page.getByTestId("close-audio-overview-btn").click();
+
+    // Open Usage & Cost Ledger via /usage
+    await page.getByTestId("prompt-input").fill("/usage");
+    await page.getByTestId("send-btn").click();
+    const usageDrawer = page.getByTestId("usage-ledger-drawer");
+    await expect(usageDrawer).toBeVisible();
+
+    // Verify Audio Overview Studio workflow row and % of daily budget share
+    const audioRow = page.getByTestId("usage-workflow-audio_overview");
+    await expect(audioRow).toBeVisible();
+    await expect(audioRow).toContainText("% of daily budget");
+
+    // Set a per-workflow daily cap on Audio Overview Studio and verify cap pill renders
+    await page.getByTestId("usage-cap-workflow-select").selectOption("audio_overview");
+    await page.getByTestId("usage-cap-amount-input").fill("0.50");
+    await page.getByTestId("usage-save-workflow-cap-btn").click();
+    await expect(page.getByTestId("usage-notice")).toContainText("Audio Overview Studio daily cap to $0.50");
+    await expect(page.getByTestId("usage-workflow-cap-audio_overview")).toContainText("Cap $0.50");
+    await expect(page.getByTestId("usage-workflow-cap-audio_overview")).toContainText("HEALTHY");
+
+    // Clear the workflow cap and verify pill is removed
+    await page.getByTestId("usage-clear-workflow-cap-btn").click();
+    await expect(page.getByTestId("usage-workflow-cap-audio_overview")).toHaveCount(0);
+  });
 });

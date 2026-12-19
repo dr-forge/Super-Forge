@@ -155,6 +155,7 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/usage", get(api_usage_summary).delete(api_usage_clear))
         .route("/api/usage/record", post(api_usage_record))
         .route("/api/usage/budget", post(api_usage_budget))
+        .route("/api/usage/workflow-cap", post(api_usage_workflow_cap))
         .route("/api/usage/export.csv", get(api_usage_export_csv))
         .route("/api/transcripts/search", post(api_transcript_search))
         .route("/api/transcripts/export", post(api_transcript_export))
@@ -190,6 +191,9 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/modeling3d/presets/{id}", get(api_modeling3d_load_preset))
         .route("/api/modeling3d/build", post(api_modeling3d_build))
         .route("/api/modeling3d/export", post(api_modeling3d_export))
+        .route("/api/audio-overview/generate", post(api_audio_overview_generate))
+        .route("/api/audio-overview/ask", post(api_audio_overview_ask))
+        .route("/api/audio-overview/export", post(api_audio_overview_export))
         .layer(cors)
         .with_state(state)
 }
@@ -1659,6 +1663,23 @@ async fn api_usage_budget(
     let mut guard = state.usage_ledger.lock().unwrap();
     guard
         .set_budget(req.daily_budget_usd, req.warn_at_percent)
+        .map_err(usage_err)?;
+    Ok(Json(guard.summarize(None)))
+}
+
+#[derive(Deserialize)]
+struct UsageWorkflowCapReq {
+    source: UsageSource,
+    cap_usd: Option<f64>,
+}
+
+async fn api_usage_workflow_cap(
+    State(state): State<MockServerState>,
+    Json(req): Json<UsageWorkflowCapReq>,
+) -> Result<Json<UsageSummary>, ApiError> {
+    let mut guard = state.usage_ledger.lock().unwrap();
+    guard
+        .set_workflow_cap(req.source, req.cap_usd)
         .map_err(usage_err)?;
     Ok(Json(guard.summarize(None)))
 }
@@ -4317,5 +4338,159 @@ f "));
             .await
             .unwrap();
         assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
+    }
+}
+
+
+#[derive(Deserialize)]
+struct AudioOverviewExportReq {
+    overview: sf_core::AudioOverview,
+    format: sf_core::AudioExportFormat,
+}
+
+fn audio_overview_error_response(err: sf_core::AudioOverviewError) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({ "error": err.to_string() })),
+    )
+        .into_response()
+}
+
+async fn api_audio_overview_generate(
+    State(state): State<MockServerState>,
+    Json(req): Json<sf_core::AudioOverviewRequest>,
+) -> Response {
+    match sf_core::generate_audio_overview(&req) {
+        Ok(overview) => {
+            let prompt_tokens: usize = req
+                .sources
+                .iter()
+                .map(|s| s.content.chars().count().div_ceil(4))
+                .sum();
+            let completion_tokens: usize = overview
+                .turns
+                .iter()
+                .map(|t| t.text.chars().count().div_ceil(4))
+                .sum();
+            if let Ok(mut ledger) = state.usage_ledger.lock() {
+                let _ = ledger.record(RecordUsageInput {
+                    session_id: "audio-studio".into(),
+                    model_id: "super-forge-local-audio".into(),
+                    source: UsageSource::AudioOverview,
+                    prompt_tokens,
+                    completion_tokens,
+                    latency_ms: 42,
+                    timestamp_ms: now_epoch_ms(),
+                });
+            }
+            (StatusCode::OK, Json(overview)).into_response()
+        }
+        Err(err) => audio_overview_error_response(err),
+    }
+}
+
+async fn api_audio_overview_ask(Json(req): Json<sf_core::AudioQaRequest>) -> Response {
+    match sf_core::ask_audio_hosts(&req) {
+        Ok(updated) => (StatusCode::OK, Json(updated)).into_response(),
+        Err(err) => audio_overview_error_response(err),
+    }
+}
+
+async fn api_audio_overview_export(Json(req): Json<AudioOverviewExportReq>) -> Response {
+    let exported = sf_core::export_audio_overview(&req.overview, req.format);
+    (StatusCode::OK, Json(exported)).into_response()
+}
+
+#[cfg(test)]
+mod audio_overview_and_workflow_cap_http_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn audio_overview_generate_ask_export_and_workflow_cap_lifecycle() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(MockServerState::default());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        let sources = serde_json::json!([
+            {
+                "id": "s1",
+                "title": "Design Spec",
+                "content": "Super Forge runs local-first models with zero cloud upload. Audio Overviews support Brief, Deep Dive, and Panel formats."
+            }
+        ]);
+
+        // 1. Generate Deep Dive overview
+        let overview: serde_json::Value = client
+            .post(format!("{base}/api/audio-overview/generate"))
+            .json(&serde_json::json!({
+                "title": "Local Spec Briefing",
+                "format": "deep_dive",
+                "style": "conversational",
+                "sources": sources,
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(overview["speakers"].as_array().unwrap().len(), 2);
+        assert!(overview["turns"].as_array().unwrap().len() >= 3);
+
+        // 2. Ask interactive follow-up question
+        let with_qa: serde_json::Value = client
+            .post(format!("{base}/api/audio-overview/ask"))
+            .json(&serde_json::json!({
+                "overview": overview,
+                "sources": sources,
+                "question": "Which formats do Audio Overviews support?"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(with_qa["qa_exchanges"].as_array().unwrap().len(), 1);
+        assert_eq!(with_qa["qa_exchanges"][0]["grounded"], true);
+
+        // 3. Export WebVTT & Markdown
+        let vtt: serde_json::Value = client
+            .post(format!("{base}/api/audio-overview/export"))
+            .json(&serde_json::json!({ "overview": with_qa, "format": "web_vtt" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(vtt["filename"].as_str().unwrap().ends_with(".vtt"));
+        assert!(vtt["content"].as_str().unwrap().starts_with("WEBVTT"));
+
+        // 4. Verify Usage Ledger recorded AudioOverview and supports per-workflow cap
+        let capped: serde_json::Value = client
+            .post(format!("{base}/api/usage/workflow-cap"))
+            .json(&serde_json::json!({ "source": "audio_overview", "cap_usd": 0.50 }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(capped["workflow_caps_usd"]["audio_overview"], 0.5);
+        let audio_src = capped["by_source"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|s| s["source"] == "audio_overview")
+            .unwrap();
+        assert_eq!(audio_src["cap_usd"], 0.5);
+        assert_eq!(audio_src["cap_status"], "healthy");
     }
 }

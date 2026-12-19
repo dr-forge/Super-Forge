@@ -28,6 +28,7 @@ pub const RESERVED_SLASH_COMMANDS: &[&str] = &[
     "/git",
     "/live",
     "/3d",
+    "/audio",
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

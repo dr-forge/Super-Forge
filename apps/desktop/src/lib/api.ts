@@ -88,6 +88,11 @@ import {
   ModelExportResult,
   ModelPresetSummary,
   ModelScene,
+  AudioOverviewRequest,
+  AudioOverview,
+  AudioQaRequest,
+  AudioExportFormat,
+  AudioExportResult,
   LiveTurn,
 } from "../types/domain";
 
@@ -990,6 +995,24 @@ export async function updateUsageBudget(
   });
 }
 
+/** Sets or clears an optional per-workflow daily spend cap (USD). */
+export async function updateUsageWorkflowCap(
+  source: UsageSource,
+  capUsd: number | null
+): Promise<UsageSummary> {
+  const invoke = tauriInvoke();
+  if (invoke) {
+    return invoke<UsageSummary>("update_usage_workflow_cap", {
+      source,
+      capUsd,
+    });
+  }
+  return postJson<UsageSummary>("/api/usage/workflow-cap", {
+    source,
+    cap_usd: capUsd,
+  });
+}
+
 /** Clears usage ledger events for a session or the whole workspace. */
 export async function clearUsageLedger(sessionId?: string): Promise<UsageSummary> {
   const invoke = tauriInvoke();
@@ -1518,4 +1541,32 @@ export async function exportModeling3dScene(
   const invoke = tauriInvoke();
   if (invoke) return invoke<ModelExportResult>("modeling3d_export_scene", { scene, format });
   return postJson<ModelExportResult>("/api/modeling3d/export", { scene, format });
+}
+
+
+// ---------------------------------------------------------------------------
+// Local-First Audio Overview Studio (/audio)
+// ---------------------------------------------------------------------------
+
+export async function generateAudioOverview(
+  request: AudioOverviewRequest
+): Promise<AudioOverview> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<AudioOverview>("audio_overview_generate", { request });
+  return postJson<AudioOverview>("/api/audio-overview/generate", request);
+}
+
+export async function askAudioHosts(request: AudioQaRequest): Promise<AudioOverview> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<AudioOverview>("audio_overview_ask", { request });
+  return postJson<AudioOverview>("/api/audio-overview/ask", request);
+}
+
+export async function exportAudioOverview(
+  overview: AudioOverview,
+  format: AudioExportFormat
+): Promise<AudioExportResult> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<AudioExportResult>("audio_overview_export", { overview, format });
+  return postJson<AudioExportResult>("/api/audio-overview/export", { overview, format });
 }

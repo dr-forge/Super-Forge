@@ -593,3 +593,39 @@ Verified competitive and ecosystem findings informing the 05:00 PST engineering 
 - **Bugfix**: Fixed Unicode word-boundary misclassification and UTF-8 char-boundary slice panic in `sf_decision::engine::contains_keyword_boundary` (`crates/sf-decision/src/engine.rs`) with 2 targeted regression tests.
 - **Existing Feature Tweak**: Upgraded **Artifact Canvas** (`ArtifactCanvas.tsx`) with **Targeted Line-Range Editing** (`Edit Lines` preserving all untouched lines + per-hunk diff review) and 1-click **Export `.md`** download.
 - **New Feature**: **Local-First 3D Modeling Workbench (`/3d`)**, wired end-to-end across `sf-core::modeling_3d`, `sf-mock-server` (`/api/modeling3d/*`), Tauri v2 IPC (`modeling3d_*`), and `Modeling3dDrawer.tsx`.
+
+
+---
+
+## 27. Hourly Pass Research Updates — Dec 19, 2026 — 2:00 PM PST
+
+### Verified User Feedback Across Closed-Source AI Harnesses & Apps
+
+1. **Google Gemini Notebook (formerly NotebookLM) — Audio Overviews: Brief, Deep Dive Interactive Q&A & Immersive Multi-Speaker Shows**
+   - Sources:
+     - [TechRepublic — "Gemini Notebook Immersive vs Deep Dive: Do You Really Need 10 AI Speakers?" (Dec 18, 2026)](https://www.techrepublic.com/article/news-gemini-notebook-immersive-vs-deep-dive/)
+     - [The Next Web — "Gemini Notebook's new audio summaries add music, sound effects and accents" (Dec 2026)](https://thenextweb.com/news/google-gemini-notebook-immersive-audio-overviews-beta)
+   - **Likes**: Users have generated more than 250 million Audio Overviews across Brief (single speaker, under 2 minutes), Deep Dive (two hosts with Interactive voice Q&A where users join during playback to ask clarifying follow-up questions), and the new Immersive beta (up to 10 speakers, customizable tone/style, 80+ languages). TechRepublic specifically highlights that Deep Dive's interactive Q&A is a killer capability that a bigger cast alone cannot replace.
+   - **Dislikes / Limitations**: Cloud-only web/mobile rollout with unspecified daily generation limits on the web, potential audio glitches/hallucinations, and shared links cannot join Interactive Q&A.
+   - **Super Forge Takeaway**: Shipped **Local-First Audio Overview Studio (`/audio`)**—turning local notes and active chat transcripts into citation-grounded Brief (1 speaker), Deep Dive (2 hosts + Interactive Q&A), or Panel (4 speakers) briefings with Conversational/Documentary/Debate/Study Guide styles, interactive playback controls, strict refusal to hallucinate when local sources lack evidence, Markdown (`.md`) & WebVTT (`.vtt`) export, and 1-click Artifact Canvas handoff—100% locally with zero quotas.
+
+2. **OpenAI ChatGPT, Work & Codex — Pushback Against Merged Shared Usage Allowances**
+   - Source: [Analytics India Magazine — "OpenAI Users Push Back Against ChatGPT, Work and Codex Usage Limit Merger" (Dec 18, 2026)](https://analyticsindiamag.com/ai-news/openai-users-push-back-against-chatgpt-work-and-codex-usage-limit-merger)
+   - **Dislikes**: Following OpenAI's Dec 14, 2026 merger of ChatGPT, Work, and Codex into a single shared usage allowance, paying Plus/Pro/Business subscribers complained that intensive coding sessions in Codex can exhaust the allowance and lock them out of reasoning models in ChatGPT (and vice versa), forcing manual rationing across workflows.
+   - **Super Forge Takeaway**: Upgraded **Transparent Usage & Cost Ledger (`/usage`)** with **Per-Workflow Daily Spend Caps & Daily Budget Share %** (`workflow_caps_usd`, `budget_share_percent`, `cap_status`), letting users isolate and cap spend per workflow (Chat, Compare, Sub-Agents, Scheduled Routines, Deep Research, Audio Overview) so one heavy workflow never silently consumes the entire daily allowance.
+
+3. **OpenAI Codex Voice Mode — Natural Filler Handling vs. Code-Identifier Typing**
+   - Source: [XDA Developers — "I stopped typing to Codex, and it turned into a completely different tool" (Dec 15, 2026)](https://www.xda-developers.com/stopped-typing-to-codex-and-it-turned-into-a-completely-different-tool/)
+   - **Likes & Dislikes**: Users praised voice mode for cleanly stripping "umms, ahhs, stutters, and other vocal tics" while preserving intent and enabling multitasking without focus-lock, while noting they still revert to typing for specific code identifiers, file paths, and technical details.
+   - **Super Forge Takeaway**: Validates Super Forge's local two-pass dictation cleanup (Polished vs. Verbatim styles) alongside keyboard-first slash commands and Command Palette shortcuts.
+
+4. **Anthropic Claude Code (REPL / Code Mode) — Verification Trust & Silent Regressions**
+   - Source: [GitHub — anthropics/claude-code Issue #116066: "Opus 5.5 quality dropped sharply this week, and REPL/code mode has no way to send feedback" (Dec 10–16, 2026)](https://github.com/anthropics/claude-code/issues/116066)
+   - **Dislikes**: Users reported frustration when agents claim work is done without verifying it against the real branch/build, or state root causes before checking logs, alongside opaque cloud model behavior changes.
+   - **Super Forge Takeaway**: Reinforces deterministic local-first tooling, transparent local model selection, and strict end-to-end verification across Rust + Playwright + Tauri release builds on every sprint pass.
+
+### Shipped in This Pass (2:00 PM PST)
+- **Bugfix**: Fixed two snippet-centering bugs in `sf_core::transcript::build_snippet` & `char_span_of` (`crates/sf-core/src/transcript.rs`): multi-space/multiline queries were not whitespace-normalized to match the flattened snippet text, and case-expanding Unicode characters (such as Turkish `'İ'` -> `"i\u{307}"`) failed `folded == needle` despite matching `count_occurrences`, causing `build_snippet` to fall back to offset `0`. Verified by 2 new regression tests (`build_snippet_centers_on_multiline_and_multi_space_query_matches` and `build_snippet_centers_on_unicode_case_expanding_match`).
+- **Existing Feature Tweak**: Upgraded **Transparent Usage & Cost Ledger (`/usage`)** (`sf-core::usage`, `sf-mock-server`, Tauri IPC `update_usage_workflow_cap`, `UsageLedgerDrawer.tsx`) with **Per-Workflow Daily Spend Caps**, live `Healthy`/`Warning`/`Exceeded` per-workflow cap badges, and `% of daily budget` share per workflow.
+- **New Feature**: **Local-First Audio Overview Studio (`/audio`)**, wired end-to-end across `sf-core::audio_overview`, `sf-mock-server` (`/api/audio-overview/*`), Tauri v2 IPC (`audio_overview_*`), `AudioOverviewDrawer.tsx` (with Command Palette `/audio`, playback transport, Interactive Host Q&A, `.md`/`.vtt` export, and Artifact Canvas handoff), and Playwright E2E tests.
+

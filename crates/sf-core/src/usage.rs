@@ -22,6 +22,7 @@ pub enum UsageSource {
     SubAgent,
     Routine,
     DeepResearch,
+    AudioOverview,
 }
 
 impl UsageSource {
@@ -32,13 +33,15 @@ impl UsageSource {
             UsageSource::SubAgent => "sub_agent",
             UsageSource::Routine => "routine",
             UsageSource::DeepResearch => "deep_research",
+            UsageSource::AudioOverview => "audio_overview",
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BudgetStatus {
+    #[default]
     Healthy,
     Warning,
     Exceeded,
@@ -67,6 +70,10 @@ pub struct ModelPricing {
 pub struct UsageBudgetConfig {
     pub daily_budget_usd: f64,
     pub warn_at_percent: u8,
+    /// Optional per-workflow daily spend caps (USD) so one heavy workflow
+    /// cannot silently exhaust the shared workspace allowance.
+    #[serde(default)]
+    pub workflow_caps_usd: BTreeMap<UsageSource, f64>,
 }
 
 impl Default for UsageBudgetConfig {
@@ -74,6 +81,7 @@ impl Default for UsageBudgetConfig {
         Self {
             daily_budget_usd: DEFAULT_DAILY_BUDGET_USD,
             warn_at_percent: DEFAULT_BUDGET_WARN_PERCENT,
+            workflow_caps_usd: BTreeMap::new(),
         }
     }
 }
@@ -137,6 +145,18 @@ pub struct SourceUsageBreakdown {
     /// Local $0 savings versus reference cloud pricing for this workflow.
     #[serde(default)]
     pub savings_usd: f64,
+    /// Share of the overall daily budget consumed by this workflow (0..=100+).
+    #[serde(default)]
+    pub budget_share_percent: f64,
+    /// Optional per-workflow daily spend cap (USD).
+    #[serde(default)]
+    pub cap_usd: Option<f64>,
+    /// Percentage of the per-workflow cap used, when a cap is configured.
+    #[serde(default)]
+    pub cap_used_percent: Option<f64>,
+    /// Cap health for this workflow (Healthy when no cap is set).
+    #[serde(default)]
+    pub cap_status: BudgetStatus,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -154,6 +174,8 @@ pub struct UsageSummary {
     pub warn_at_percent: u8,
     pub budget_used_percent: f64,
     pub budget_status: BudgetStatus,
+    #[serde(default)]
+    pub workflow_caps_usd: BTreeMap<UsageSource, f64>,
     pub by_model: Vec<ModelUsageBreakdown>,
     pub by_source: Vec<SourceUsageBreakdown>,
     pub recent_events: Vec<UsageEvent>,
@@ -282,10 +304,28 @@ impl UsageLedger {
         if warn_at_percent > 100 {
             return Err(UsageError::InvalidWarnPercent(warn_at_percent));
         }
-        self.budget = UsageBudgetConfig {
-            daily_budget_usd: round_usd(daily_budget_usd),
-            warn_at_percent,
-        };
+        self.budget.daily_budget_usd = round_usd(daily_budget_usd);
+        self.budget.warn_at_percent = warn_at_percent;
+        Ok(self.budget.clone())
+    }
+
+    /// Sets or clears an optional per-workflow daily spend cap (USD).
+    pub fn set_workflow_cap(
+        &mut self,
+        source: UsageSource,
+        cap_usd: Option<f64>,
+    ) -> Result<UsageBudgetConfig, UsageError> {
+        match cap_usd {
+            Some(cap) => {
+                if !cap.is_finite() || cap < 0.0 {
+                    return Err(UsageError::InvalidDailyBudget(cap));
+                }
+                self.budget.workflow_caps_usd.insert(source, round_usd(cap));
+            }
+            None => {
+                self.budget.workflow_caps_usd.remove(&source);
+            }
+        }
         Ok(self.budget.clone())
     }
 
@@ -422,6 +462,10 @@ impl UsageLedger {
                     local_requests: 0,
                     cloud_requests: 0,
                     savings_usd: 0.0,
+                    budget_share_percent: 0.0,
+                    cap_usd: None,
+                    cap_used_percent: None,
+                    cap_status: BudgetStatus::Healthy,
                 });
             src_entry.requests += 1;
             src_entry.total_tokens += e.prompt_tokens + e.completion_tokens;
@@ -462,7 +506,43 @@ impl UsageLedger {
                 .then_with(|| a.model_id.cmp(&b.model_id))
         });
 
-        let mut by_source: Vec<SourceUsageBreakdown> = source_map.into_values().collect();
+        let mut by_source: Vec<SourceUsageBreakdown> = source_map
+            .into_values()
+            .map(|mut item| {
+                item.budget_share_percent = if self.budget.daily_budget_usd > 0.0 {
+                    round_tenth((item.cost_usd / self.budget.daily_budget_usd) * 100.0)
+                } else if item.cost_usd > 0.0 {
+                    100.0
+                } else {
+                    0.0
+                };
+                if let Some(&cap) = self.budget.workflow_caps_usd.get(&item.source) {
+                    item.cap_usd = Some(cap);
+                    let (pct, status) = if cap <= 0.0 {
+                        if item.cost_usd > 0.0 {
+                            (100.0, BudgetStatus::Exceeded)
+                        } else {
+                            (0.0, BudgetStatus::Healthy)
+                        }
+                    } else {
+                        let p = round_tenth((item.cost_usd / cap) * 100.0);
+                        let st = if item.cost_usd >= cap {
+                            BudgetStatus::Exceeded
+                        } else if self.budget.warn_at_percent > 0
+                            && p >= self.budget.warn_at_percent as f64
+                        {
+                            BudgetStatus::Warning
+                        } else {
+                            BudgetStatus::Healthy
+                        };
+                        (p, st)
+                    };
+                    item.cap_used_percent = Some(pct);
+                    item.cap_status = status;
+                }
+                item
+            })
+            .collect();
         by_source.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
 
         let recent_events: Vec<UsageEvent> = filtered
@@ -486,6 +566,7 @@ impl UsageLedger {
             warn_at_percent: self.budget.warn_at_percent,
             budget_used_percent,
             budget_status,
+            workflow_caps_usd: self.budget.workflow_caps_usd.clone(),
             by_model,
             by_source,
             recent_events,
@@ -693,5 +774,52 @@ mod tests {
         let removed = ledger.clear(Some("s1"));
         assert_eq!(removed, 1);
         assert_eq!(ledger.summarize(None).total_events, 1);
+    }
+
+    #[test]
+    fn per_workflow_caps_and_budget_share_isolate_workflow_spend() {
+        let mut ledger = UsageLedger::new();
+        ledger.set_budget(1.00, 80).unwrap();
+        ledger
+            .set_workflow_cap(UsageSource::SubAgent, Some(0.10))
+            .unwrap();
+
+        // claude-sonnet: $15/M output -> 6,000 output tokens = $0.09 (90% of $0.10 SubAgent cap -> Warning, 9% of $1.00 daily budget)
+        ledger
+            .record(RecordUsageInput {
+                session_id: "s1".into(),
+                model_id: "claude-sonnet-4".into(),
+                source: UsageSource::SubAgent,
+                prompt_tokens: 0,
+                completion_tokens: 6_000,
+                latency_ms: 400,
+                timestamp_ms: 10,
+            })
+            .unwrap();
+
+        let summary = ledger.summarize(None);
+        assert_eq!(summary.budget_status, BudgetStatus::Healthy);
+        let sub = summary
+            .by_source
+            .iter()
+            .find(|s| s.source == UsageSource::SubAgent)
+            .unwrap();
+        assert_eq!(sub.budget_share_percent, 9.0);
+        assert_eq!(sub.cap_usd, Some(0.10));
+        assert_eq!(sub.cap_used_percent, Some(90.0));
+        assert_eq!(sub.cap_status, BudgetStatus::Warning);
+
+        // Clearing the cap resets status to Healthy
+        ledger
+            .set_workflow_cap(UsageSource::SubAgent, None)
+            .unwrap();
+        let cleared = ledger.summarize(None);
+        let sub2 = cleared
+            .by_source
+            .iter()
+            .find(|s| s.source == UsageSource::SubAgent)
+            .unwrap();
+        assert_eq!(sub2.cap_usd, None);
+        assert_eq!(sub2.cap_status, BudgetStatus::Healthy);
     }
 }
