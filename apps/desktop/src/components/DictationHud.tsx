@@ -1,8 +1,9 @@
 import React from "react";
-import { DictationState } from "../types/domain";
+import { DictationState, DictationStyle } from "../types/domain";
 
 interface DictationHudProps {
   state: DictationState;
+  style?: DictationStyle;
   onCancel: () => void;
 }
 
@@ -13,7 +14,11 @@ const LABELS: Record<Exclude<DictationState, "idle">, string> = {
   injecting: "Injecting at cursor...",
 };
 
-export const DictationHud: React.FC<DictationHudProps> = ({ state, onCancel }) => {
+export const DictationHud: React.FC<DictationHudProps> = ({
+  state,
+  style = "Polished",
+  onCancel,
+}) => {
   if (state === "idle") return null;
 
   return (
@@ -27,6 +32,9 @@ export const DictationHud: React.FC<DictationHudProps> = ({ state, onCancel }) =
         <span />
       </div>
       <span className="hud-label">{LABELS[state]}</span>
+      <span className="hud-style-badge" data-testid="dictation-hud-style">
+        {style}
+      </span>
       <button
         type="button"
         className="hud-cancel"

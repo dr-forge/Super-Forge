@@ -18,13 +18,14 @@ use sf_core::{
     ContextBudgetRequest, RecordUsageInput, UsageLedger, UsageSource, UsageSummary,
     export_transcript, search_transcripts, TranscriptExport, TranscriptExportRequest,
     TranscriptSearchRequest, TranscriptSearchResult,
+    MemoryContextBlock, MemoryEntry, MemoryExport, MemoryStore, DEFAULT_CONTEXT_MAX_CHARS,
 };
 use sf_decision::{
     assess_command_safety, resolve_reasoning_effort as decide_reasoning_effort,
     run_sandboxed_command_simulated, CommandAuditEntry, CommandExecutionPolicy,
     CommandSafetyAssessment,
 };
-use sf_dictation::pass_a_deterministic;
+use sf_dictation::{pass_a_deterministic, pass_a_with_style, CleanupStyle};
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogEntry, CatalogSlot,
     HardwareProfile, PreferencePriority, Recommendation, UserPreferences,
@@ -62,6 +63,34 @@ fn check_capability(config: ModelSlotsConfig, feature: FeatureKind) -> GatingDec
 #[tauri::command]
 fn clean_dictation_pass_a(raw: String, custom_dictionary: HashMap<String, String>) -> String {
     pass_a_deterministic(&raw, &custom_dictionary)
+}
+
+#[tauri::command]
+fn clean_dictation_with_style(
+    raw: String,
+    custom_dictionary: HashMap<String, String>,
+    style: Option<CleanupStyle>,
+) -> String {
+    pass_a_with_style(&raw, &custom_dictionary, style.unwrap_or_default())
+}
+
+#[tauri::command]
+fn build_memory_context(
+    entries: Vec<MemoryEntry>,
+    project_id: Option<String>,
+    max_chars: Option<usize>,
+) -> MemoryContextBlock {
+    let store = MemoryStore::from_entries(entries);
+    store.build_context_block(project_id.as_deref(), max_chars.unwrap_or(DEFAULT_CONTEXT_MAX_CHARS))
+}
+
+#[tauri::command]
+fn export_memories_markdown(
+    entries: Vec<MemoryEntry>,
+    project_id: Option<String>,
+) -> MemoryExport {
+    let store = MemoryStore::from_entries(entries);
+    store.export_markdown(project_id.as_deref())
 }
 
 #[tauri::command]
@@ -463,6 +492,7 @@ fn main() {
             recommend_models,
             check_capability,
             clean_dictation_pass_a,
+            clean_dictation_with_style,
             get_default_routines,
             check_routine_safety,
             resolve_reasoning_effort,
@@ -495,7 +525,9 @@ fn main() {
             clear_usage_ledger,
             export_usage_csv,
             search_chat_transcripts,
-            export_chat_transcript
+            export_chat_transcript,
+            build_memory_context,
+            export_memories_markdown
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");

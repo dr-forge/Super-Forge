@@ -36,7 +36,20 @@ impl CleanupConfig {
     }
 }
 
-/// Pass A: Fast deterministic cleanup (spoken commands, filler stripping, repeat collapse, custom dictionary).
+/// Pass A with cleanup style: Verbatim preserves raw text (trimmed only),
+/// while Polished/Casual/Formal run deterministic cleanup.
+pub fn pass_a_with_style(
+    raw: &str,
+    custom_dictionary: &HashMap<String, String>,
+    style: CleanupStyle,
+) -> String {
+    if style == CleanupStyle::Verbatim {
+        return raw.trim().to_string();
+    }
+    pass_a_deterministic(raw, custom_dictionary)
+}
+
+/// Pass A: Fast deterministic cleanup (spoken commands, self-corrections, filler stripping, repeat collapse, custom dictionary).
 pub fn pass_a_deterministic(raw: &str, custom_dictionary: &HashMap<String, String>) -> String {
     let mut text = replace_phrase_ci(raw, "new paragraph", "\n\n");
     text = replace_phrase_ci(&text, "new line", "\n");
@@ -44,6 +57,8 @@ pub fn pass_a_deterministic(raw: &str, custom_dictionary: &HashMap<String, Strin
     text = replace_phrase_ci(&text, "exclamation point", "!");
     text = replace_phrase_ci(&text, "period", ".");
     text = replace_phrase_ci(&text, "comma", ",");
+    text = tighten_punctuation_spacing(&text);
+    text = apply_self_corrections(&text);
 
     let lines: Vec<String> = text
         .split('\n')
@@ -51,6 +66,182 @@ pub fn pass_a_deterministic(raw: &str, custom_dictionary: &HashMap<String, Strin
         .collect();
 
     lines.join("\n").trim().to_string()
+}
+
+fn tighten_punctuation_spacing(input: &str) -> String {
+    let mut out = input.to_string();
+    for p in [" .", " ,", " ?", " !", " ;", " :"] {
+        let tight = p.trim_start();
+        while out.contains(p) {
+            out = out.replace(p, tight);
+        }
+    }
+    out
+}
+
+/// Deterministic spoken self-correction cleanup (Claude Quick Write style).
+///
+/// Handles:
+/// - "scratch that" / "never mind": drops the preceding clause back to the previous sentence
+///   boundary ('.', '?', '!', or '\n') while preserving whatever follows.
+/// - "actually, make it <X>" / "actually make it <X>" / "no wait, <X>" / "wait no, <X>":
+///   replaces the immediately preceding value/word before the cue with <X>.
+fn apply_self_corrections(input: &str) -> String {
+    let mut text = apply_clause_cancellation(input);
+    text = apply_value_replacement(&text);
+    text
+}
+
+fn find_phrase_ci_from(input: &str, phrase: &str, start_from: usize) -> Option<(usize, usize)> {
+    let needle = phrase.as_bytes();
+    if needle.is_empty() || start_from >= input.len() || input.len() - start_from < needle.len() {
+        return None;
+    }
+    let bytes = input.as_bytes();
+    let mut i = start_from;
+    while i + needle.len() <= bytes.len() {
+        if input.is_char_boundary(i)
+            && input.is_char_boundary(i + needle.len())
+            && bytes[i..i + needle.len()].eq_ignore_ascii_case(needle)
+        {
+            let left_ok = i == 0 || !input[..i].chars().next_back().is_some_and(char::is_alphanumeric);
+            let right_ok = i + needle.len() == bytes.len()
+                || !input[i + needle.len()..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_alphanumeric);
+            if left_ok && right_ok {
+                return Some((i, i + needle.len()));
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn capitalize_first_char(s: &str) -> String {
+    let mut chars = s.chars();
+    match chars.next() {
+        None => String::new(),
+        Some(first) => {
+            let mut out = String::with_capacity(s.len());
+            for up in first.to_uppercase() {
+                out.push(up);
+            }
+            out.push_str(chars.as_str());
+            out
+        }
+    }
+}
+
+fn apply_clause_cancellation(input: &str) -> String {
+    const CUES: &[&str] = &["scratch that", "never mind"];
+    let mut text = input.to_string();
+
+    loop {
+        let mut earliest: Option<(usize, usize)> = None;
+        for cue in CUES {
+            if let Some(m) = find_phrase_ci_from(&text, cue, 0) {
+                if earliest.is_none_or(|e| m.0 < e.0) {
+                    earliest = Some(m);
+                }
+            }
+        }
+        let Some((start, end)) = earliest else {
+            break;
+        };
+
+        let before = &text[..start];
+        let after = &text[end..];
+
+        // Find the previous sentence boundary in `before`
+        let boundary = before
+            .char_indices()
+            .rev()
+            .find(|(_, c)| matches!(c, '.' | '?' | '!' | '\n'))
+            .map(|(idx, c)| (idx + c.len_utf8(), c));
+
+        // Trim leading punctuation/separators immediately after the cue
+        let after_trimmed = after.trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | ':' | '-' | '—')
+        });
+
+        let mut rebuilt = String::with_capacity(text.len());
+        match boundary {
+            Some((keep_end, boundary_char)) => {
+                rebuilt.push_str(&before[..keep_end]);
+                if !after_trimmed.is_empty() {
+                    if boundary_char == '\n' {
+                        rebuilt.push_str(after_trimmed);
+                    } else {
+                        rebuilt.push(' ');
+                        rebuilt.push_str(&capitalize_first_char(after_trimmed));
+                    }
+                }
+            }
+            None => {
+                rebuilt.push_str(after_trimmed);
+            }
+        }
+
+        text = rebuilt;
+    }
+
+    text
+}
+
+fn apply_value_replacement(input: &str) -> String {
+    const CUES: &[&str] = &[
+        "actually, make it",
+        "actually make it",
+        "no, wait,",
+        "no wait,",
+        "wait, no,",
+        "wait no,",
+    ];
+    let mut text = input.to_string();
+
+    loop {
+        let mut earliest: Option<(usize, usize)> = None;
+        for cue in CUES {
+            if let Some(m) = find_phrase_ci_from(&text, cue, 0) {
+                if earliest.is_none_or(|e| m.0 < e.0) {
+                    earliest = Some(m);
+                }
+            }
+        }
+        let Some((start, end)) = earliest else {
+            break;
+        };
+
+        let before = &text[..start];
+        let after = &text[end..];
+
+        // Strip trailing separator punctuation/whitespace right before the cue
+        let before_clean = before.trim_end_matches(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | ':' | '-' | '—')
+        });
+
+        // Drop the immediately preceding value/word before the cue
+        let prefix = match before_clean.rfind(char::is_whitespace) {
+            Some(ws_idx) => &before_clean[..=ws_idx],
+            None => "",
+        };
+
+        let after_clean = after.trim_start_matches(|c: char| {
+            c.is_whitespace() || matches!(c, ',' | ';' | ':' | '-' | '—')
+        });
+
+        let mut rebuilt = String::with_capacity(text.len());
+        rebuilt.push_str(prefix);
+        if !prefix.is_empty() && !prefix.ends_with(char::is_whitespace) && !after_clean.is_empty() {
+            rebuilt.push(' ');
+        }
+        rebuilt.push_str(after_clean);
+        text = rebuilt;
+    }
+
+    text
 }
 
 fn is_token_affix_punct(c: char) -> bool {
@@ -365,5 +556,79 @@ mod tests {
         let raw = "Ship it, um, it. Did it pass, uh, pass?";
         let cleaned = pass_a_deterministic(raw, &dict);
         assert_eq!(cleaned, "Ship it. Did it pass?");
+    }
+
+    #[test]
+    fn pass_a_with_style_verbatim_preserves_raw_while_polished_cleans() {
+        let dict = HashMap::from([("superforge".into(), "Super Forge".into())]);
+        let raw = "  um inspect the the superforge workspace build period  ";
+        let verbatim = pass_a_with_style(raw, &dict, CleanupStyle::Verbatim);
+        assert_eq!(verbatim, "um inspect the the superforge workspace build period");
+
+        let polished = pass_a_with_style(raw, &dict, CleanupStyle::Polished);
+        assert_eq!(polished, "inspect the Super Forge workspace build.");
+    }
+
+    #[test]
+    fn pass_a_self_correction_scratch_that_and_never_mind() {
+        let dict = HashMap::new();
+        assert_eq!(
+            pass_a_deterministic("deploy to staging, scratch that, deploy to prod", &dict),
+            "deploy to prod"
+        );
+        assert_eq!(
+            pass_a_deterministic(
+                "Tests passed. Deploy to staging, scratch that, run benchmarks.",
+                &dict
+            ),
+            "Tests passed. Run benchmarks."
+        );
+        assert_eq!(
+            pass_a_deterministic("First line\nwrong idea never mind right idea", &dict),
+            "First line\nright idea"
+        );
+        // Verbatim must NOT apply self-corrections
+        assert_eq!(
+            pass_a_with_style(
+                "deploy to staging, scratch that, deploy to prod",
+                &dict,
+                CleanupStyle::Verbatim
+            ),
+            "deploy to staging, scratch that, deploy to prod"
+        );
+    }
+
+    #[test]
+    fn pass_a_self_correction_actually_make_it_and_no_wait() {
+        let dict = HashMap::new();
+        assert_eq!(
+            pass_a_deterministic("Let's meet at 3, actually, make it 4", &dict),
+            "Let's meet at 4"
+        );
+        assert_eq!(
+            pass_a_deterministic("Let's meet at 3 actually make it 4:30.", &dict),
+            "Let's meet at 4:30."
+        );
+        assert_eq!(
+            pass_a_deterministic("Deploy to staging, no wait, production.", &dict),
+            "Deploy to production."
+        );
+        assert_eq!(
+            pass_a_deterministic("Use port 3000, wait no, 8080", &dict),
+            "Use port 8080"
+        );
+    }
+
+    #[test]
+    fn pass_a_self_correction_is_unicode_safe_and_leaves_normal_text_untouched() {
+        let dict = HashMap::new();
+        let normal = "Café ☕ deploy ready — let's actually review the metrics.";
+        assert_eq!(pass_a_deterministic(normal, &dict), normal);
+
+        let unicode_fix = "Meet at café 3, actually, make it 4 🚀";
+        assert_eq!(
+            pass_a_deterministic(unicode_fix, &dict),
+            "Meet at café 4 🚀"
+        );
     }
 }

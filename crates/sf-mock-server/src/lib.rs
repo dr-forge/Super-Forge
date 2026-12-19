@@ -30,12 +30,14 @@ use sf_core::{
     ContextBudgetRequest, PromptQueue, PromptQueueSnapshot, QueueError, QueuedPrompt,
     RecordUsageInput, UsageError, UsageLedger, UsageSummary, export_transcript, search_transcripts,
     TranscriptExport, TranscriptExportRequest, TranscriptSearchRequest, TranscriptSearchResult,
+    CreateMemoryInput, MemoryContextBlock, MemoryError, MemoryExport, MemoryFilter, MemoryKind,
+    MemoryScope, MemoryStore, UpdateMemoryInput, DEFAULT_CONTEXT_MAX_CHARS,
 };
 use sf_decision::{
     assess_command_safety, resolve_plan_mode_effort, run_sandboxed_command_simulated,
     CommandAuditEntry, CommandExecutionPolicy, CommandSafetyAssessment,
 };
-use sf_dictation::pass_a_deterministic;
+use sf_dictation::{pass_a_with_style, CleanupStyle};
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogSlot, PreferencePriority,
     UserPreferences,
@@ -51,6 +53,7 @@ pub struct MockServerState {
     pub skills: Arc<Mutex<SkillRegistry>>,
     pub prompt_queue: Arc<Mutex<PromptQueue>>,
     pub usage_ledger: Arc<Mutex<UsageLedger>>,
+    pub memory_store: Arc<Mutex<MemoryStore>>,
 }
 
 impl Default for MockServerState {
@@ -71,6 +74,7 @@ impl Default for MockServerState {
             skills: Arc::new(Mutex::new(SkillRegistry::default_seeded())),
             prompt_queue: Arc::new(Mutex::new(PromptQueue::new())),
             usage_ledger: Arc::new(Mutex::new(UsageLedger::new())),
+            memory_store: Arc::new(Mutex::new(MemoryStore::with_defaults())),
         }
     }
 }
@@ -132,6 +136,10 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/usage/export.csv", get(api_usage_export_csv))
         .route("/api/transcripts/search", post(api_transcript_search))
         .route("/api/transcripts/export", post(api_transcript_export))
+        .route("/api/memory", get(api_list_memory).post(api_create_memory))
+        .route("/api/memory/context", get(api_memory_context))
+        .route("/api/memory/export", get(api_memory_export))
+        .route("/api/memory/{id}", patch(api_update_memory).delete(api_delete_memory))
         .layer(cors)
         .with_state(state)
 }
@@ -695,16 +703,131 @@ struct CleanupReq {
     raw: String,
     #[serde(default)]
     custom_dictionary: HashMap<String, String>,
+    #[serde(default)]
+    style: CleanupStyle,
 }
 
 #[derive(Serialize)]
 struct CleanupResp {
     cleaned: String,
+    style_used: CleanupStyle,
 }
 
 async fn api_dictation_cleanup(Json(req): Json<CleanupReq>) -> Json<CleanupResp> {
-    let cleaned = pass_a_deterministic(&req.raw, &req.custom_dictionary);
-    Json(CleanupResp { cleaned })
+    let cleaned = pass_a_with_style(&req.raw, &req.custom_dictionary, req.style);
+    Json(CleanupResp {
+        cleaned,
+        style_used: req.style,
+    })
+}
+
+#[derive(Deserialize)]
+struct MemoryListQuery {
+    #[serde(default)]
+    q: Option<String>,
+    #[serde(default)]
+    scope: Option<MemoryScope>,
+    #[serde(default)]
+    kind: Option<MemoryKind>,
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MemoryContextQuery {
+    #[serde(default)]
+    project_id: Option<String>,
+    #[serde(default)]
+    max_chars: Option<usize>,
+}
+
+#[derive(Deserialize)]
+struct MemoryExportQuery {
+    #[serde(default)]
+    project_id: Option<String>,
+}
+
+async fn api_list_memory(
+    State(state): State<MockServerState>,
+    Query(query): Query<MemoryListQuery>,
+) -> Json<Vec<sf_core::MemoryEntry>> {
+    let store = state.memory_store.lock().expect("memory_store mutex");
+    let entries = store.list(&MemoryFilter {
+        query: query.q,
+        scope: query.scope,
+        kind: query.kind,
+        project_id: query.project_id,
+        enabled_only: false,
+    });
+    Json(entries)
+}
+
+async fn api_create_memory(
+    State(state): State<MockServerState>,
+    Json(input): Json<CreateMemoryInput>,
+) -> Response {
+    let mut store = state.memory_store.lock().expect("memory_store mutex");
+    match store.add(input, now_epoch_ms()) {
+        Ok(entry) => (StatusCode::CREATED, Json(entry)).into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_update_memory(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+    Json(input): Json<UpdateMemoryInput>,
+) -> Response {
+    let mut store = state.memory_store.lock().expect("memory_store mutex");
+    match store.update(&id, input, now_epoch_ms()) {
+        Ok(entry) => (StatusCode::OK, Json(entry)).into_response(),
+        Err(err @ MemoryError::NotFound(_)) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_delete_memory(
+    State(state): State<MockServerState>,
+    Path(id): Path<String>,
+) -> Response {
+    let mut store = state.memory_store.lock().expect("memory_store mutex");
+    match store.delete(&id) {
+        Ok(entry) => (StatusCode::OK, Json(entry)).into_response(),
+        Err(err) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_memory_context(
+    State(state): State<MockServerState>,
+    Query(query): Query<MemoryContextQuery>,
+) -> Json<MemoryContextBlock> {
+    let store = state.memory_store.lock().expect("memory_store mutex");
+    let max_chars = query.max_chars.unwrap_or(DEFAULT_CONTEXT_MAX_CHARS);
+    Json(store.build_context_block(query.project_id.as_deref(), max_chars))
+}
+
+async fn api_memory_export(
+    State(state): State<MockServerState>,
+    Query(query): Query<MemoryExportQuery>,
+) -> Json<MemoryExport> {
+    let store = state.memory_store.lock().expect("memory_store mutex");
+    Json(store.export_markdown(query.project_id.as_deref()))
 }
 
 
@@ -2644,5 +2767,144 @@ mod tests {
             .json(&serde_json::json!({ "title": "Empty", "messages": [] }))
             .send().await.unwrap();
         assert_eq!(empty_export.status(), 400);
+    }
+
+    #[tokio::test]
+    async fn dictation_cleanup_respects_verbatim_and_polished_styles() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+        let raw = "um inspect the the superforge workspace build period";
+
+        let verbatim: serde_json::Value = client
+            .post(format!("{base_url}/api/dictation/cleanup"))
+            .json(&serde_json::json!({
+                "raw": raw,
+                "custom_dictionary": { "superforge": "Super Forge" },
+                "style": "verbatim"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(verbatim["cleaned"], raw);
+        assert_eq!(verbatim["style_used"], "verbatim");
+
+        let polished: serde_json::Value = client
+            .post(format!("{base_url}/api/dictation/cleanup"))
+            .json(&serde_json::json!({
+                "raw": "Let's meet at 3, actually, make it 4",
+                "style": "polished"
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(polished["cleaned"], "Let's meet at 4");
+        assert_eq!(polished["style_used"], "polished");
+    }
+
+    #[tokio::test]
+    async fn memory_crud_context_block_and_markdown_export() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        // Seeded defaults
+        let initial: Vec<serde_json::Value> = client
+            .get(format!("{base_url}/api/memory"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(initial.len(), 3);
+
+        // Create memory
+        let create_resp = client
+            .post(format!("{base_url}/api/memory"))
+            .json(&serde_json::json!({
+                "title": "Prefer concise diffs",
+                "content": "Keep PR diffs tight and modular.",
+                "kind": "preference",
+                "scope": "global",
+                "tags": ["git", "reviews"],
+                "pinned": true
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(create_resp.status(), 201);
+        let created: serde_json::Value = create_resp.json().await.unwrap();
+        let mem_id = created["id"].as_str().unwrap().to_string();
+
+        // Validation error returns 400
+        let bad = client
+            .post(format!("{base_url}/api/memory"))
+            .json(&serde_json::json!({
+                "title": "   ",
+                "content": "Empty title",
+                "kind": "preference",
+                "scope": "global"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(bad.status(), 400);
+
+        // Patch memory (disable it)
+        let patched: serde_json::Value = client
+            .patch(format!("{base_url}/api/memory/{mem_id}"))
+            .json(&serde_json::json!({ "enabled": false }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(patched["enabled"], false);
+
+        // Context block excludes disabled memory
+        let ctx: serde_json::Value = client
+            .get(format!("{base_url}/api/memory/context?project_id=proj-sf"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(ctx["included_count"], 3);
+        assert!(!ctx["markdown"].as_str().unwrap().contains("Prefer concise diffs"));
+
+        // Export MEMORY.md includes exact byte_len
+        let export: serde_json::Value = client
+            .get(format!("{base_url}/api/memory/export?project_id=proj-sf"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(export["filename"], "MEMORY.md");
+        assert_eq!(export["entry_count"], 4);
+        assert_eq!(export["byte_len"], export["markdown"].as_str().unwrap().len());
+
+        // Delete memory
+        let del = client
+            .delete(format!("{base_url}/api/memory/{mem_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(del.status(), 200);
+
+        let missing = client
+            .delete(format!("{base_url}/api/memory/{mem_id}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), 404);
     }
 }

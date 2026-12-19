@@ -10,6 +10,7 @@ pub mod session;
 pub mod skills;
 pub mod slots;
 pub mod subagents;
+pub mod memory;
 pub mod transcript;
 pub mod usage;
 
@@ -73,4 +74,10 @@ pub use transcript::{
     export_transcript, search_transcripts, TranscriptError, TranscriptExport,
     TranscriptExportFormat, TranscriptExportRequest, TranscriptExportScope, TranscriptMessage,
     TranscriptSearchHit, TranscriptSearchRequest, TranscriptSearchResult, TranscriptSession,
+};
+
+pub use memory::{
+    CreateMemoryInput, MemoryContextBlock, MemoryEntry, MemoryError, MemoryExport, MemoryFilter,
+    MemoryKind, MemoryScope, MemoryStore, UpdateMemoryInput, DEFAULT_CONTEXT_MAX_CHARS,
+    MAX_MEMORY_CONTENT_CHARS, MAX_MEMORY_ENTRIES, MAX_MEMORY_TITLE_CHARS,
 };

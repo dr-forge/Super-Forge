@@ -598,3 +598,63 @@ export interface TranscriptExport {
   assistant_message_count: number;
   estimated_tokens: number;
 }
+
+export type MemoryKind =
+  | "preference"
+  | "project_fact"
+  | "architecture"
+  | "convention"
+  | "decision";
+
+export type MemoryScope = "global" | "project";
+
+export interface MemoryEntry {
+  id: string;
+  title: string;
+  content: string;
+  kind: MemoryKind;
+  scope: MemoryScope;
+  project_id: string | null;
+  tags: string[];
+  pinned: boolean;
+  enabled: boolean;
+  created_at_ms: number;
+  updated_at_ms: number;
+}
+
+export interface CreateMemoryPayload {
+  title: string;
+  content: string;
+  kind: MemoryKind;
+  scope: MemoryScope;
+  project_id?: string | null;
+  tags?: string[];
+  pinned?: boolean;
+  enabled?: boolean;
+}
+
+export interface UpdateMemoryPayload {
+  title?: string;
+  content?: string;
+  kind?: MemoryKind;
+  scope?: MemoryScope;
+  project_id?: string | null;
+  tags?: string[];
+  pinned?: boolean;
+  enabled?: boolean;
+}
+
+export interface MemoryContextBlock {
+  markdown: string;
+  included_count: number;
+  excluded_count: number;
+  byte_len: number;
+  estimated_tokens: number;
+}
+
+export interface MemoryExport {
+  filename: string;
+  markdown: string;
+  entry_count: number;
+  byte_len: number;
+}

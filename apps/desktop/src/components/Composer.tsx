@@ -31,6 +31,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/usage", description: "Open transparent Usage, Token & Cost Ledger with daily budget alerts" },
   { command: "/find", description: "Find messages across chats and jump to the match (/find <text>)" },
   { command: "/export", description: "Export this chat transcript as Markdown or JSON" },
+  { command: "/memory", description: "Open inspectable Agent Memory Manager & MEMORY.md export" },
   { command: "/settings", description: "Open Settings" },
 ];
 
