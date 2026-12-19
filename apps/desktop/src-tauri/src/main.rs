@@ -868,7 +868,11 @@ fn main() {
             live_create_session,
             live_update_state,
             live_submit_input,
-            live_session_summary
+            live_session_summary,
+            modeling3d_list_presets,
+            modeling3d_load_preset,
+            modeling3d_build_scene,
+            modeling3d_export_scene
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");
@@ -982,4 +986,30 @@ fn live_session_summary(
 ) -> Result<LiveSessionSummary, String> {
     let guard = store.lock().map_err(|_| "live store lock poisoned".to_string())?;
     guard.export_session_summary(&id).map_err(|e| e.to_string())
+}
+
+// Local-First 3D Modeling Workbench (/3d)
+#[tauri::command]
+fn modeling3d_list_presets() -> Vec<sf_core::ModelPresetSummary> {
+    sf_core::list_preset_summaries()
+}
+
+#[tauri::command]
+fn modeling3d_load_preset(preset_id: String) -> Result<sf_core::BuiltModelResponse, String> {
+    sf_core::load_preset_scene(&preset_id)
+        .and_then(|scene| sf_core::build_scene_mesh(&scene))
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn modeling3d_build_scene(scene: sf_core::ModelScene) -> Result<sf_core::BuiltModelResponse, String> {
+    sf_core::build_scene_mesh(&scene).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn modeling3d_export_scene(
+    scene: sf_core::ModelScene,
+    format: sf_core::ModelExportFormat,
+) -> Result<sf_core::ModelExportResult, String> {
+    sf_core::export_scene_model(&scene, format).map_err(|e| e.to_string())
 }

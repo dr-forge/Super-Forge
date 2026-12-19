@@ -5,6 +5,7 @@ pub mod gating;
 pub mod git_workflow;
 pub mod hooks;
 pub mod live_multimodal;
+pub mod modeling_3d;
 pub mod rag;
 pub mod research;
 pub mod plan;
@@ -126,4 +127,12 @@ pub use git_workflow::{
 pub use live_multimodal::{
     LiveChannel, LiveChannelConfig, LiveInputKind, LiveMultimodalError, LiveMultimodalStore,
     LiveSession, LiveSessionState, LiveSessionSummary, LiveTurn,
+};
+
+pub use modeling_3d::{
+    build_scene_mesh, builtin_presets, export_scene_model, list_preset_summaries,
+    load_preset_scene, BoundingBox, BuiltModelResponse, MeshTelemetry, ModelExportFormat,
+    ModelExportResult, ModelPart, ModelPartParams, ModelPresetSummary, ModelScene,
+    Modeling3dError, PrimitiveKind, TriangleMesh, Vec3, MAX_GEAR_TEETH, MAX_SCENE_PARTS,
+    MAX_SEGMENTS, MIN_GEAR_TEETH, MIN_SEGMENTS,
 };

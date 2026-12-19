@@ -69,6 +69,62 @@ function buildCanvasQuickAction(
   return next.join("\n");
 }
 
+function applyTargetedLineEdit(
+  source: string,
+  startLine: number,
+  endLine: number,
+  instruction: string
+): string {
+  const lines = source.split("\n");
+  if (lines.length === 0) return source;
+  const from = Math.max(1, Math.min(startLine, lines.length));
+  const to = Math.max(from, Math.min(endLine, lines.length));
+  const slice = lines.slice(from - 1, to);
+  const inst = instruction.trim();
+  const lower = inst.toLowerCase();
+
+  let rewritten: string[];
+  if (lower.includes("bullet")) {
+    rewritten = slice.map((line) => {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("- ") || trimmed.startsWith("* ")) return line;
+      return `- ${trimmed}`;
+    });
+  } else if (lower.includes("tighten") || lower.includes("concise") || lower.includes("shorten")) {
+    rewritten = slice
+      .map((line) => line.replace(/\s{2,}/g, " ").trimEnd())
+      .filter((line, idx, arr) => line.trim() !== "" || (idx > 0 && arr[idx - 1].trim() !== ""));
+    if (rewritten.join("\n") === slice.join("\n")) {
+      rewritten = slice.map((line) =>
+        line.trim() ? `${line.trimEnd()} // tightened` : line
+      );
+    }
+  } else if (lower.includes("comment") || lower.includes("annotate")) {
+    const firstNonEmpty = slice.find((l) => l.trim().length > 0) ?? "";
+    const prefix = firstNonEmpty.trimStart().startsWith("#") ? "#" : "//";
+    rewritten = [`${prefix} Note (L${from}-L${to}): ${inst || "Clarified section"}`, ...slice];
+  } else if (inst.length > 0) {
+    const firstNonEmpty = slice.find((l) => l.trim().length > 0) ?? "";
+    const prefix = firstNonEmpty.trimStart().startsWith("#") ? "#" : "//";
+    rewritten = [
+      `${prefix} Targeted edit (L${from}-L${to}): ${inst}`,
+      ...slice.map((line) => line.replace(/\s{2,}/g, " ").trimEnd()),
+    ];
+  } else {
+    rewritten = slice;
+  }
+
+  return [...lines.slice(0, from - 1), ...rewritten, ...lines.slice(to)].join("\n");
+}
+
+function artifactExportFilename(title: string): string {
+  const slug = title
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return `${slug || "super-forge-artifact"}.md`;
+}
+
 export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
   title,
   code,
@@ -84,6 +140,10 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
   const [loadingDiff, setLoadingDiff] = useState(false);
   const [diffError, setDiffError] = useState<string | null>(null);
   const [diffNotice, setDiffNotice] = useState<string | null>(null);
+  const [selectionBarOpen, setSelectionBarOpen] = useState(false);
+  const [selStartLine, setSelStartLine] = useState(1);
+  const [selEndLine, setSelEndLine] = useState(2);
+  const [selInstruction, setSelInstruction] = useState("");
 
   useEffect(() => {
     setDraft(code);
@@ -136,6 +196,27 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
 
   const handleQuickAction = (action: "comments" | "simplify" | "harden") => {
     const proposed = buildCanvasQuickAction(code, action);
+    void openDiffForProposed(proposed);
+  };
+
+  const handleExportArtifact = () => {
+    const filename = artifactExportFilename(title);
+    const blob = new Blob([code], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    setDiffNotice(`Exported ${filename}`);
+  };
+
+  const handleApplyTargetedSelection = (overrideInstruction?: string) => {
+    const inst = (overrideInstruction ?? selInstruction).trim() || "Tighten selected lines";
+    const proposed = applyTargetedLineEdit(code, selStartLine, selEndLine, inst);
+    setSelectionBarOpen(false);
     void openDiffForProposed(proposed);
   };
 
@@ -205,6 +286,14 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
           </button>
           <button
             type="button"
+            className="subtle-btn"
+            onClick={handleExportArtifact}
+            data-testid="artifact-export-btn"
+          >
+            Export .md
+          </button>
+          <button
+            type="button"
             className="icon-btn"
             onClick={onClose}
             aria-label="Close artifact"
@@ -248,6 +337,19 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
           >
             Harden
           </button>
+          <button
+            type="button"
+            className={`subtle-btn artifact-quick-btn ${selectionBarOpen ? "active" : ""}`}
+            onClick={() => {
+              setSelStartLine(1);
+              setSelEndLine(Math.min(3, Math.max(1, lineCount)));
+              setSelectionBarOpen((v) => !v);
+            }}
+            disabled={loadingDiff || lineCount === 0}
+            data-testid="artifact-targeted-edit-toggle"
+          >
+            Edit Lines
+          </button>
           {onRequestSecondOpinion && (
             <button
               type="button"
@@ -261,6 +363,68 @@ export const ArtifactCanvas: React.FC<ArtifactCanvasProps> = ({
           )}
         </div>
       </div>
+
+      {selectionBarOpen && (
+        <div className="artifact-selection-bar" data-testid="artifact-selection-bar">
+          <div className="artifact-selection-row">
+            <span className="artifact-selection-label">Targeted Edit (preserves other lines)</span>
+            <label className="artifact-line-input">
+              Lines
+              <input
+                type="number"
+                min={1}
+                max={Math.max(1, lineCount)}
+                value={selStartLine}
+                onChange={(e) => setSelStartLine(Math.max(1, Number(e.target.value) || 1))}
+                data-testid="artifact-sel-start"
+              />
+              <span>–</span>
+              <input
+                type="number"
+                min={1}
+                max={Math.max(1, lineCount)}
+                value={selEndLine}
+                onChange={(e) => setSelEndLine(Math.max(1, Number(e.target.value) || 1))}
+                data-testid="artifact-sel-end"
+              />
+            </label>
+          </div>
+          <div className="artifact-selection-row">
+            <input
+              type="text"
+              className="artifact-selection-input"
+              placeholder="Instruction for selected lines (e.g., Tighten, Bulletize, or custom note)…"
+              value={selInstruction}
+              onChange={(e) => setSelInstruction(e.target.value)}
+              data-testid="artifact-sel-instruction"
+            />
+            <button
+              type="button"
+              className="subtle-btn"
+              onClick={() => handleApplyTargetedSelection("Tighten selected lines")}
+              data-testid="artifact-sel-tighten"
+            >
+              Tighten
+            </button>
+            <button
+              type="button"
+              className="subtle-btn"
+              onClick={() => handleApplyTargetedSelection("Convert to bullets")}
+              data-testid="artifact-sel-bullets"
+            >
+              Bullets
+            </button>
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => handleApplyTargetedSelection()}
+              data-testid="artifact-sel-preview-diff"
+            >
+              Preview Diff
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Mode Switcher Toolbar: View / Edit / Review Diff */}
       <div className="artifact-toolbar">

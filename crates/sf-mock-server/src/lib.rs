@@ -186,6 +186,10 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/live/sessions/{id}/state", post(api_live_update_state))
         .route("/api/live/sessions/{id}/input", post(api_live_submit_input))
         .route("/api/live/sessions/{id}/summary", get(api_live_session_summary))
+        .route("/api/modeling3d/presets", get(api_modeling3d_list_presets))
+        .route("/api/modeling3d/presets/{id}", get(api_modeling3d_load_preset))
+        .route("/api/modeling3d/build", post(api_modeling3d_build))
+        .route("/api/modeling3d/export", post(api_modeling3d_export))
         .layer(cors)
         .with_state(state)
 }
@@ -4177,5 +4181,141 @@ mod live_multimodal_http_tests {
             .await
             .unwrap();
         assert_eq!(paused_resp.status(), StatusCode::BAD_REQUEST);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local-First 3D Modeling Workbench (/3d)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct ExportModel3dReq {
+    scene: sf_core::ModelScene,
+    format: sf_core::ModelExportFormat,
+}
+
+fn modeling3d_error_response(err: sf_core::Modeling3dError) -> Response {
+    let status = match err {
+        sf_core::Modeling3dError::PresetNotFound(_) => StatusCode::NOT_FOUND,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (status, Json(serde_json::json!({ "error": err.to_string() }))).into_response()
+}
+
+async fn api_modeling3d_list_presets() -> Json<Vec<sf_core::ModelPresetSummary>> {
+    Json(sf_core::list_preset_summaries())
+}
+
+async fn api_modeling3d_load_preset(Path(id): Path<String>) -> Response {
+    match sf_core::load_preset_scene(&id).and_then(|scene| sf_core::build_scene_mesh(&scene)) {
+        Ok(built) => (StatusCode::OK, Json(built)).into_response(),
+        Err(err) => modeling3d_error_response(err),
+    }
+}
+
+async fn api_modeling3d_build(Json(scene): Json<sf_core::ModelScene>) -> Response {
+    match sf_core::build_scene_mesh(&scene) {
+        Ok(built) => (StatusCode::OK, Json(built)).into_response(),
+        Err(err) => modeling3d_error_response(err),
+    }
+}
+
+async fn api_modeling3d_export(Json(req): Json<ExportModel3dReq>) -> Response {
+    match sf_core::export_scene_model(&req.scene, req.format) {
+        Ok(exported) => (StatusCode::OK, Json(exported)).into_response(),
+        Err(err) => modeling3d_error_response(err),
+    }
+}
+
+#[cfg(test)]
+mod modeling3d_http_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn modeling3d_presets_build_and_export_lifecycle() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_router(MockServerState::default());
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let client = reqwest::Client::new();
+        let base = format!("http://{addr}");
+
+        // 1. List presets
+        let presets: Vec<serde_json::Value> = client
+            .get(format!("{base}/api/modeling3d/presets"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(presets.len() >= 4);
+        assert!(presets.iter().any(|p| p["id"] == "precision-gear"));
+
+        // 2. Load preset & verify watertight mesh + telemetry
+        let loaded: serde_json::Value = client
+            .get(format!("{base}/api/modeling3d/presets/precision-gear"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(loaded["telemetry"]["is_watertight"], true);
+        assert!(loaded["telemetry"]["triangle_count"].as_u64().unwrap() > 100);
+
+        // 3. Mutate scene & rebuild via POST /api/modeling3d/build
+        let mut scene = loaded["scene"].clone();
+        scene["parts"][0]["params"]["teeth"] = serde_json::json!(16);
+        let rebuilt: serde_json::Value = client
+            .post(format!("{base}/api/modeling3d/build"))
+            .json(&scene)
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(
+            rebuilt["telemetry"]["triangle_count"].as_u64().unwrap()
+                > loaded["telemetry"]["triangle_count"].as_u64().unwrap()
+        );
+
+        // 4. Export ASCII STL & Wavefront OBJ
+        let stl: serde_json::Value = client
+            .post(format!("{base}/api/modeling3d/export"))
+            .json(&serde_json::json!({ "scene": scene, "format": "stl_ascii" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(stl["filename"].as_str().unwrap().ends_with(".stl"));
+        assert!(stl["content"].as_str().unwrap().contains("facet normal"));
+
+        let obj: serde_json::Value = client
+            .post(format!("{base}/api/modeling3d/export"))
+            .json(&serde_json::json!({ "scene": scene, "format": "obj" }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(obj["filename"].as_str().unwrap().ends_with(".obj"));
+        assert!(obj["content"].as_str().unwrap().contains("
+f "));
+
+        // 5. Unknown preset returns 404
+        let not_found = client
+            .get(format!("{base}/api/modeling3d/presets/does-not-exist"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(not_found.status(), StatusCode::NOT_FOUND);
     }
 }

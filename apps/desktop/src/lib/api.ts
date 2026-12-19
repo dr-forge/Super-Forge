@@ -83,6 +83,11 @@ import {
   LiveSession,
   LiveSessionState,
   LiveSessionSummary,
+  BuiltModelResponse,
+  ModelExportFormat,
+  ModelExportResult,
+  ModelPresetSummary,
+  ModelScene,
   LiveTurn,
 } from "../types/domain";
 
@@ -1478,4 +1483,39 @@ export async function fetchLiveSessionSummary(id: string): Promise<LiveSessionSu
   const res = await fetch(`${MOCK_BASE}/api/live/sessions/${encodeURIComponent(id)}/summary`);
   if (!res.ok) throw new Error(`/api/live/sessions/${id}/summary failed: ${res.status}`);
   return res.json();
+}
+
+// ---------------------------------------------------------------------------
+// Local-First 3D Modeling Workbench (/3d)
+// ---------------------------------------------------------------------------
+
+export async function listModeling3dPresets(): Promise<ModelPresetSummary[]> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<ModelPresetSummary[]>("modeling3d_list_presets");
+  const res = await fetch(`${MOCK_BASE}/api/modeling3d/presets`);
+  if (!res.ok) throw new Error(`/api/modeling3d/presets failed: ${res.status}`);
+  return res.json();
+}
+
+export async function loadModeling3dPreset(presetId: string): Promise<BuiltModelResponse> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<BuiltModelResponse>("modeling3d_load_preset", { presetId });
+  const res = await fetch(`${MOCK_BASE}/api/modeling3d/presets/${encodeURIComponent(presetId)}`);
+  if (!res.ok) throw new Error(`/api/modeling3d/presets/${presetId} failed: ${res.status}`);
+  return res.json();
+}
+
+export async function buildModeling3dScene(scene: ModelScene): Promise<BuiltModelResponse> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<BuiltModelResponse>("modeling3d_build_scene", { scene });
+  return postJson<BuiltModelResponse>("/api/modeling3d/build", scene);
+}
+
+export async function exportModeling3dScene(
+  scene: ModelScene,
+  format: ModelExportFormat
+): Promise<ModelExportResult> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<ModelExportResult>("modeling3d_export_scene", { scene, format });
+  return postJson<ModelExportResult>("/api/modeling3d/export", { scene, format });
 }

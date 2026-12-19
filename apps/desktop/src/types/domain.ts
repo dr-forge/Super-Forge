@@ -1107,3 +1107,94 @@ export interface LiveSessionSummary {
   title: string;
   markdown: string;
 }
+
+// ---------------------------------------------------------------------------
+// Local-First 3D Modeling Workbench (/3d)
+// ---------------------------------------------------------------------------
+
+export type PrimitiveKind = "cube" | "cylinder" | "sphere" | "torus" | "gear" | "bracket";
+
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface ModelPartParams {
+  width: number;
+  height: number;
+  depth: number;
+  radius: number;
+  tube_radius: number;
+  segments: number;
+  teeth: number;
+  thickness: number;
+}
+
+export interface ModelPart {
+  id: string;
+  name: string;
+  primitive: PrimitiveKind;
+  position: Vec3;
+  rotation_deg: Vec3;
+  color: string;
+  params: ModelPartParams;
+}
+
+export interface ModelScene {
+  id: string;
+  name: string;
+  description: string;
+  units: string;
+  parts: ModelPart[];
+}
+
+export interface ModelPresetSummary {
+  id: string;
+  name: string;
+  description: string;
+  part_count: number;
+}
+
+export interface TriangleMesh {
+  vertices: [number, number, number][];
+  triangles: [number, number, number][];
+  palette: string[];
+  triangle_colors: number[];
+}
+
+export interface BoundingBox {
+  min: Vec3;
+  max: Vec3;
+  size: Vec3;
+}
+
+export interface MeshTelemetry {
+  part_count: number;
+  vertex_count: number;
+  triangle_count: number;
+  bounding_box: BoundingBox;
+  surface_area: number;
+  volume_estimate: number;
+  degenerate_triangles: number;
+  open_boundary_edges: number;
+  is_watertight: boolean;
+  warnings: string[];
+}
+
+export interface BuiltModelResponse {
+  scene: ModelScene;
+  mesh: TriangleMesh;
+  telemetry: MeshTelemetry;
+}
+
+export type ModelExportFormat = "stl_ascii" | "obj";
+
+export interface ModelExportResult {
+  filename: string;
+  mime_type: string;
+  format: ModelExportFormat;
+  byte_size: number;
+  triangle_count: number;
+  content: string;
+}
