@@ -1,4 +1,11 @@
 import React, { useState } from "react";
+
+export const DICTATION_COMMAND_PRESETS: { id: string; label: string; instruction: string }[] = [
+  { id: "shorten", label: "Shorten", instruction: "Shorten the highlighted text while keeping its meaning." },
+  { id: "friendlier", label: "Friendlier", instruction: "Make the highlighted text friendlier and warmer." },
+  { id: "fix-grammar", label: "Fix Grammar", instruction: "Fix grammar, spelling, and punctuation in the highlighted text." },
+  { id: "bulletize", label: "Bulletize", instruction: "Turn the highlighted text into concise bullet points." },
+];
 import { cleanupDictationPassA } from "../lib/api";
 import {
   CatalogSlot,
@@ -42,6 +49,8 @@ interface SettingsModalProps {
   dictationStyle: DictationStyle;
   onChangeDictationStyle: (style: DictationStyle) => void;
   onTestDictationHud: () => void;
+  dictationCommandInstruction?: string;
+  onChangeDictationCommandInstruction?: (instruction: string) => void;
 }
 
 /** Exact UTF-8 byte length of a string. */
@@ -124,6 +133,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   dictationStyle,
   onChangeDictationStyle,
   onTestDictationHud,
+  dictationCommandInstruction = "",
+  onChangeDictationCommandInstruction,
 }) => {
   const mdExportBytes = utf8ByteLength(rules.content);
   const agentsMdExportBytes = utf8ByteLength(buildAgentsMdExport(rules));
@@ -543,6 +554,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   <div className="dictation-card">
                     <div className="dictation-card-label">Cancel</div>
                     <kbd>Esc</kbd>
+                  </div>
+                </div>
+
+                <div
+                  className="dictation-privacy-badge"
+                  data-testid="settings-dictation-privacy-badge"
+                  title="Dictation privacy & safety guard"
+                >
+                  Local-first · Mic active only while held/latched · Password/terminal fields excluded
+                </div>
+
+                <div className="dictation-command-presets" data-testid="dictation-command-presets">
+                  <div className="field-label">Command Mode Rewrite Presets</div>
+                  <div className="settings-hint">
+                    One click sets the Command Mode (Shift + Hotkey) instruction for the highlighted text. Click again to clear it.
+                  </div>
+                  <div className="dictation-preset-row" role="group" aria-label="Command Mode rewrite presets">
+                    {DICTATION_COMMAND_PRESETS.map((preset) => {
+                      const active = dictationCommandInstruction === preset.instruction;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          className={`seg-btn dictation-preset-chip ${active ? "active" : ""}`}
+                          aria-pressed={active}
+                          data-testid={`dictation-preset-${preset.id}`}
+                          onMouseDown={(e) => e.preventDefault()}
+                          onClick={() =>
+                            onChangeDictationCommandInstruction?.(active ? "" : preset.instruction)
+                          }
+                        >
+                          {preset.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div
+                    className="dictation-command-instruction"
+                    data-testid="dictation-command-instruction"
+                    aria-live="polite"
+                  >
+                    {dictationCommandInstruction
+                      ? `Command Mode instruction: ${dictationCommandInstruction}`
+                      : "No Command Mode preset selected."}
                   </div>
                 </div>
 

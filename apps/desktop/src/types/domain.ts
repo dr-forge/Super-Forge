@@ -950,3 +950,107 @@ export interface ResearchSessionMessage {
   role: string;
   content: string;
 }
+
+// ---------------------------------------------------------------------------
+// Local-first Git & PR Workflow Workbench (/git)
+// ---------------------------------------------------------------------------
+
+export type GitReadingOrder = "core_logic" | "ui_surface" | "tests" | "docs_config";
+export type GitDiffLineKind = "context" | "added" | "removed" | "meta";
+export type GitPreflightSeverity = "block" | "warn" | "info";
+
+export interface GitBranchInfo {
+  name: string;
+  upstream: string | null;
+  ahead: number;
+  behind: number;
+  detached: boolean;
+  head_short: string | null;
+}
+
+export interface GitChangedFile {
+  path: string;
+  status_code: string;
+  staged: boolean;
+  unstaged: boolean;
+  untracked: boolean;
+  additions: number;
+  deletions: number;
+  size_bytes: number | null;
+  binary: boolean;
+  reading_order: GitReadingOrder;
+  reading_order_label: string;
+  reading_position: number;
+}
+
+export interface GitDiffLine {
+  kind: GitDiffLineKind;
+  old_line: number | null;
+  new_line: number | null;
+  text: string;
+}
+
+export interface GitDiffHunk {
+  header: string;
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+  source: string;
+  lines: GitDiffLine[];
+}
+
+export interface GitFileDiff {
+  path: string;
+  is_git_repo: boolean;
+  error: string | null;
+  hunks: GitDiffHunk[];
+  added_lines: number;
+  removed_lines: number;
+  truncated: boolean;
+  binary: boolean;
+}
+
+export interface GitPreflightFinding {
+  severity: GitPreflightSeverity;
+  rule: string;
+  file: string;
+  line: number | null;
+  message: string;
+  excerpt: string;
+}
+
+export interface GitCommitDraft {
+  commit_type: string;
+  scope: string | null;
+  subject: string;
+  message: string;
+  files_considered: number;
+}
+
+export interface GitPrDraft {
+  title: string;
+  description: string;
+  manual_test_checklist: string[];
+  files_considered: number;
+}
+
+export interface GitWorkflowSnapshot {
+  requested_path: string;
+  repo_root: string | null;
+  is_git_repo: boolean;
+  error: string | null;
+  branch: GitBranchInfo;
+  files: GitChangedFile[];
+  staged_count: number;
+  unstaged_count: number;
+  untracked_count: number;
+  total_additions: number;
+  total_deletions: number;
+  clean: boolean;
+  recent_commits: string[];
+  preflight: GitPreflightFinding[];
+  blocking_findings: number;
+  commit_draft: GitCommitDraft;
+  pr_draft: GitPrDraft;
+}

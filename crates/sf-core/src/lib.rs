@@ -2,6 +2,7 @@ pub mod compare;
 pub mod context;
 pub mod diff;
 pub mod gating;
+pub mod git_workflow;
 pub mod hooks;
 pub mod rag;
 pub mod research;
@@ -111,4 +112,12 @@ pub use workspace_context::{
     ResolvedContextBlock, ResolvedContextItem, ResolvedContextStatus, WorkspaceEntryKind,
     WorkspaceFileEntry, WorkspaceFileSummary, WorkspaceIndex, DEFAULT_WORKSPACE_CONTEXT_BUDGET,
     MAX_WORKSPACE_CONTEXT_BUDGET, MAX_WORKSPACE_SEARCH_RESULTS,
+};
+
+pub use git_workflow::{
+    build_commit_draft, build_pr_draft, classify_reading_order, detect_debug_marker, detect_secret,
+    draft_git_commit, draft_git_pr, git_file_diff, inspect_git_workflow, parse_unified_diff,
+    GitBranchInfo, GitChangedFile, GitCommitDraft, GitDiffHunk, GitDiffLine, GitDiffLineKind,
+    GitFileDiff, GitPrDraft, GitPreflightFinding, GitPreflightSeverity, GitReadingOrder,
+    GitWorkflowSnapshot, LARGE_FILE_WARN_BYTES, MAX_DIFF_LINES_PER_FILE,
 };

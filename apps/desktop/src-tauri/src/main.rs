@@ -856,8 +856,33 @@ fn main() {
             search_workspace_files,
             resolve_workspace_context,
             plan_deep_research,
-            run_deep_research
+            run_deep_research,
+            git_workflow_snapshot,
+            git_file_diff,
+            git_draft_commit,
+            git_draft_pr
         ])
         .run(tauri::generate_context!())
         .expect("error while running Super Forge Tauri application");
+}
+
+// Local-first Git & PR Workflow Workbench (/git)
+#[tauri::command]
+fn git_workflow_snapshot(path: Option<String>) -> sf_core::git_workflow::GitWorkflowSnapshot {
+    sf_core::git_workflow::inspect_git_workflow(path.as_deref())
+}
+
+#[tauri::command]
+fn git_file_diff(path: Option<String>, file: String) -> sf_core::git_workflow::GitFileDiff {
+    sf_core::git_workflow::git_file_diff(path.as_deref(), &file)
+}
+
+#[tauri::command]
+fn git_draft_commit(path: Option<String>) -> sf_core::git_workflow::GitCommitDraft {
+    sf_core::git_workflow::draft_git_commit(path.as_deref())
+}
+
+#[tauri::command]
+fn git_draft_pr(path: Option<String>) -> sf_core::git_workflow::GitPrDraft {
+    sf_core::git_workflow::draft_git_pr(path.as_deref())
 }

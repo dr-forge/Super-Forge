@@ -24,6 +24,7 @@ interface ChatSidebarProps {
   onSelectProject: (id: string) => void;
   onOpenSearch: () => void;
   onOpenSettings: () => void;
+  onOpenGitWorkbench?: () => void;
 }
 
 function GearIcon() {
@@ -74,6 +75,7 @@ export function ChatSidebar({
   onSelectProject,
   onOpenSearch,
   onOpenSettings,
+  onOpenGitWorkbench,
 }: ChatSidebarProps) {
   const [pinnedOpen, setPinnedOpen] = useState(true);
   const [recentsOpen, setRecentsOpen] = useState(true);
@@ -277,6 +279,24 @@ export function ChatSidebar({
           </svg>
           <span>Plugins</span>
         </button>
+
+        {onOpenGitWorkbench && (
+          <button
+            type="button"
+            className="sidebar-nav-item"
+            onClick={onOpenGitWorkbench}
+            data-testid="nav-git"
+            title="Git & PR Workflow Workbench (/git)"
+          >
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9">
+              <circle cx="6" cy="6" r="2.5" />
+              <circle cx="6" cy="18" r="2.5" />
+              <circle cx="18" cy="8" r="2.5" />
+              <path d="M6 8.5v7M18 10.5c0 4-6 2.5-6 6" />
+            </svg>
+            <span>Git &amp; PR</span>
+          </button>
+        )}
       </nav>
 
       {/* Inline zero-extra-click quick filter above Pinned/Recents */}

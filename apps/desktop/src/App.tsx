@@ -15,6 +15,7 @@ import { CrossModelReviewDrawer } from "./components/CrossModelReviewDrawer";
 import { HooksDrawer } from "./components/HooksDrawer";
 import { RagDrawer } from "./components/RagDrawer";
 import { ResearchDrawer } from "./components/ResearchDrawer";
+import { GitWorkflowDrawer } from "./components/GitWorkflowDrawer";
 import { SubAgentsDrawer } from "./components/SubAgentsDrawer";
 import { ScheduledRoutinesView } from "./components/ScheduledRoutinesView";
 import { SkillsView } from "./components/SkillsView";
@@ -461,6 +462,7 @@ export function App() {
   // Dictation & Live mode
   const [dictationState, setDictationState] = useState<DictationState>("idle");
   const [dictationStyle, setDictationStyle] = useState<DictationStyle>(persisted.dictationStyle ?? "Polished");
+  const [dictationCommandInstruction, setDictationCommandInstruction] = useState("");
   const [liveSessionActive, setLiveSessionActive] = useState(false);
   const dictationTimersRef = useRef<number[]>([]);
   // Monotonic run id: bumped on every new dictation run and on cancel, so an
@@ -489,6 +491,7 @@ export function App() {
   const [hooksDrawerOpen, setHooksDrawerOpen] = useState(false);
   const [ragDrawerOpen, setRagDrawerOpen] = useState(false);
   const [researchDrawerOpen, setResearchDrawerOpen] = useState(false);
+  const [gitDrawerOpen, setGitDrawerOpen] = useState(false);
   const [researchInitialTopic, setResearchInitialTopic] = useState("");
   const [ragInitialQuery, setRagInitialQuery] = useState("");
   const [mcpPluginOverrides, setMcpPluginOverrides] = useState<Record<string, boolean>>(
@@ -1521,6 +1524,10 @@ export function App() {
         setRagDrawerOpen(true);
         return;
       }
+      if (cmd === "/git") {
+        setGitDrawerOpen(true);
+        return;
+      }
       if (cmd === "/research") {
         setResearchInitialTopic(rawPrompt.slice(cmd.length).trim());
         setResearchDrawerOpen(true);
@@ -2104,6 +2111,7 @@ export function App() {
       { id: "lifecycle-hooks", label: "Open Lifecycle Hooks & Guardrails (/hooks)", section: "Chat", onRun: () => setHooksDrawerOpen(true) },
     { id: "rag-studio", label: "Open Local Knowledge Base & Cited RAG (/rag)", section: "Chat", onRun: () => { setRagInitialQuery(""); setRagDrawerOpen(true); } },
     { id: "deep-research", label: "Deep Research Studio (/research)", section: "Chat", onRun: () => { setResearchInitialTopic(""); setResearchDrawerOpen(true); } },
+      { id: "git-pr-workbench", label: "Git & PR Workbench (/git)", section: "Workspace", onRun: () => setGitDrawerOpen(true) },
       { id: "command-terminal", label: "Open Command Runner & Safety Gate (/run)", section: "Chat", onRun: () => openCommandTerminal() },
       ...sessions.map((s) => {
         const lastMsg = s.messages[s.messages.length - 1];
@@ -2226,6 +2234,7 @@ export function App() {
         onChangeWorkspaceMode={handleSwitchWorkspaceMode}
         activeView={activeView}
         onSelectView={(v) => setActiveView(v)}
+        onOpenGitWorkbench={() => setGitDrawerOpen(true)}
         sessions={sessions}
         projects={projects}
         activeSessionId={activeSession?.id ?? ""}
@@ -3017,13 +3026,20 @@ export function App() {
         onToggleMcpPlugin={handleToggleMcpPlugin}
         dictationStyle={dictationStyle}
         onChangeDictationStyle={setDictationStyle}
+        dictationCommandInstruction={dictationCommandInstruction}
+        onChangeDictationCommandInstruction={setDictationCommandInstruction}
         onTestDictationHud={() => {
           setSettingsOpen(false);
           handleTriggerDictation();
         }}
       />
 
-      <DictationHud state={dictationState} style={dictationStyle} onCancel={cancelDictation} />
+      <DictationHud
+        state={dictationState}
+        style={dictationStyle}
+        commandInstruction={dictationCommandInstruction}
+        onCancel={cancelDictation}
+      />
 
       <CommandPalette
         open={paletteOpen}
@@ -3125,6 +3141,35 @@ export function App() {
       />
 
       <HooksDrawer open={hooksDrawerOpen} onClose={() => setHooksDrawerOpen(false)} />
+
+      <GitWorkflowDrawer
+        open={gitDrawerOpen}
+        onOpenInCanvas={(title, markdown) => {
+          setActiveArtifact({ title, code: markdown });
+          setArtifacts((prev) => [
+            {
+              id: nextUid("art"),
+              title,
+              language: "markdown",
+              code: markdown,
+              source: "chat" as const,
+              updatedAt: shortDateLabel(),
+              accent: "emerald" as const,
+            },
+            ...prev.filter((a) => a.title !== title),
+          ].slice(0, 12));
+          setGitDrawerOpen(false);
+        }}
+        onSendToCritique={(title, markdown) => {
+          setGitDrawerOpen(false);
+          openReviewDrawer({
+            title,
+            content: markdown,
+            focus: "Review this PR description against the listed changed files and manual test checklist.",
+          });
+        }}
+        onClose={() => setGitDrawerOpen(false)}
+      />
 
       <ResearchDrawer
         open={researchDrawerOpen}
