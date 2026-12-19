@@ -1,5 +1,6 @@
 import {
   CatalogSlot,
+  ExecutionPlan,
   HardwareProfile,
   McpPluginItem,
   PreferencePriority,
@@ -114,7 +115,8 @@ export async function routeTaskViaDecisionModel(
   availableModels: string[],
   reasoningEffort: ReasoningEffortSetting = "auto",
   persistentMode = false,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  planMode = false
 ): Promise<{
   target_model: string;
   slot: string;
@@ -131,6 +133,7 @@ export async function routeTaskViaDecisionModel(
       model: decisionModelId,
       reasoning_effort: reasoningEffort,
       persistent_mode: persistentMode,
+      plan_mode: planMode,
       messages: [
         {
           role: "system",
@@ -158,6 +161,7 @@ function processSseLine(
     totalTokens: number;
     reasoningEffort?: ReasoningEffort;
     persistentMode?: boolean;
+    planMode?: boolean;
     maxTokens?: number;
   },
   onToken: (delta: string) => void
@@ -174,6 +178,9 @@ function processSseLine(
     }
     if (typeof parsed.persistent_mode === "boolean") {
       state.persistentMode = parsed.persistent_mode;
+    }
+    if (typeof parsed.plan_mode === "boolean") {
+      state.planMode = parsed.plan_mode;
     }
     if (typeof parsed.max_tokens === "number") {
       state.maxTokens = parsed.max_tokens;
@@ -198,25 +205,33 @@ export async function streamChatCompletion(
   reasoningEffort: ReasoningEffortSetting = "auto",
   persistentMode = false,
   maxTokens?: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  planMode = false
 ): Promise<{
   content: string;
   model: string;
   totalTokens: number;
   reasoningEffort?: ReasoningEffort;
   persistentMode?: boolean;
+  planMode?: boolean;
   maxTokens?: number;
 }> {
-  const messages = persistentMode
-    ? [
-        {
-          role: "system",
-          content:
-            "You are in Persistent Mode for this session. Keep working across stages without stopping at a first partial pass: verify your results, close open loops, and continue until the user's stop condition is satisfied.",
-        },
-        { role: "user", content: prompt },
-      ]
-    : [{ role: "user", content: prompt }];
+  const messages: { role: string; content: string }[] = [];
+  if (planMode) {
+    messages.push({
+      role: "system",
+      content:
+        "You are in Read-Only Plan Mode. Do NOT execute shell commands or mutate workspace files. Produce a structured Markdown implementation plan with a clear title, numbered steps, and a Risks & Scope section for user approval before execution.",
+    });
+  }
+  if (persistentMode) {
+    messages.push({
+      role: "system",
+      content:
+        "You are in Persistent Mode for this session. Keep working across stages without stopping at a first partial pass: verify your results, close open loops, and continue until the user's stop condition is satisfied.",
+    });
+  }
+  messages.push({ role: "user", content: prompt });
 
   const res = await fetch(`${MOCK_BASE}/v1/chat/completions`, {
     method: "POST",
@@ -227,6 +242,7 @@ export async function streamChatCompletion(
       stream: true,
       reasoning_effort: reasoningEffort,
       persistent_mode: persistentMode,
+      plan_mode: planMode,
       ...(typeof maxTokens === "number" ? { max_tokens: maxTokens } : {}),
       messages,
     }),
@@ -246,6 +262,8 @@ export async function streamChatCompletion(
         typeof data?.persistent_mode === "boolean"
           ? data.persistent_mode
           : persistentMode,
+      planMode:
+        typeof data?.plan_mode === "boolean" ? data.plan_mode : planMode,
       maxTokens:
         typeof data?.max_tokens === "number" ? data.max_tokens : maxTokens,
     };
@@ -260,12 +278,14 @@ export async function streamChatCompletion(
     totalTokens: number;
     reasoningEffort?: ReasoningEffort;
     persistentMode?: boolean;
+    planMode?: boolean;
     maxTokens?: number;
   } = {
     assembled: "",
     model: modelId,
     totalTokens: 0,
     persistentMode,
+    planMode,
     maxTokens,
   };
 
@@ -300,6 +320,7 @@ export async function streamChatCompletion(
       state.totalTokens || Math.max(24, state.assembled.split(/\s+/).length + 24),
     reasoningEffort: state.reasoningEffort,
     persistentMode: state.persistentMode,
+    planMode: state.planMode,
     maxTokens: state.maxTokens,
   };
 }
@@ -347,5 +368,51 @@ export async function planCheckpointRewind(input: {
     restores_artifact: input.scope === "conversation_and_artifacts",
     external_scope_note:
       "Restores conversation state (and active artifact snapshot when selected). External shell commands and filesystem edits are not reverted.",
+  };
+}
+
+export async function parseExecutionPlan(
+  markdown: string,
+  title?: string
+): Promise<ExecutionPlan> {
+  try {
+    const res = await fetch(`${MOCK_BASE}/api/plan/parse`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ markdown, title }),
+    });
+    if (res.ok) {
+      return (await res.json()) as ExecutionPlan;
+    }
+  } catch {
+    // Fall back to deterministic client-side parsing if offline
+  }
+
+  const lines = markdown.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const heading = lines.find((l) => l.startsWith("## ") || l.startsWith("# "));
+  const steps = lines
+    .map((l) => l.match(/^\d+[.)]\s+(.+)$/))
+    .filter((m): m is RegExpMatchArray => m !== null)
+    .map((m, idx) => ({
+      id: `step-${idx + 1}`,
+      title: m[1].trim(),
+      completed: false,
+    }));
+
+  return {
+    title: heading ? heading.replace(/^#+\s+/, "") : title || "Implementation Plan",
+    summary: "Read-only implementation plan ready for review.",
+    steps:
+      steps.length > 0
+        ? steps
+        : [
+            { id: "step-1", title: "Audit affected modules and define types", completed: false },
+            { id: "step-2", title: "Implement change and verify with tests", completed: false },
+          ],
+    risks: [
+      "Read-only planning pass: no files were modified and no shell commands were executed.",
+    ],
+    read_only: true,
+    status: "draft",
   };
 }

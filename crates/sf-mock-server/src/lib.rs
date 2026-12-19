@@ -19,11 +19,11 @@ use futures_util::stream;
 use serde::{Deserialize, Serialize};
 use sf_core::{
     default_mcp_plugins, effective_max_output_tokens, evaluate_routine_prompt_safety,
-    plan_checkpoint_rewind, ReasoningEffort, ReasoningEffortSetting, RestoreScope, RewindReport,
-    RoutineArtifact, RoutineCadence, RoutineRegistry, RoutineRun, RoutineRunStatus,
-    RoutineSafetyPolicy, WorkspaceRules,
+    parse_plan_markdown, plan_checkpoint_rewind, ExecutionPlan, ReasoningEffort,
+    ReasoningEffortSetting, RestoreScope, RewindReport, RoutineArtifact, RoutineCadence,
+    RoutineRegistry, RoutineRun, RoutineRunStatus, RoutineSafetyPolicy, WorkspaceRules,
 };
-use sf_decision::{infer_reasoning_effort, resolve_reasoning_effort};
+use sf_decision::resolve_plan_mode_effort;
 use sf_dictation::pass_a_deterministic;
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogSlot, PreferencePriority,
@@ -80,6 +80,7 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/routines/{id}/run", post(api_run_routine))
         .route("/api/decision/route", post(api_decision_route))
         .route("/api/sessions/rewind-preview", post(api_rewind_preview))
+        .route("/api/plan/parse", post(api_plan_parse))
         .route("/api/workspace/rules", get(api_workspace_rules))
         .layer(cors)
         .with_state(state)
@@ -122,6 +123,8 @@ struct ChatReq {
     #[serde(default)]
     persistent_mode: bool,
     #[serde(default)]
+    plan_mode: bool,
+    #[serde(default)]
     max_tokens: Option<u32>,
     #[serde(default)]
     base_max_tokens: Option<u32>,
@@ -140,6 +143,7 @@ fn route_mock_task(
     prompt: &str,
     available_models: Option<&[String]>,
     effort_setting: ReasoningEffortSetting,
+    plan_mode: bool,
 ) -> (String, &'static str, ReasoningEffort, &'static str) {
     let lower = prompt.to_lowercase();
     let (default_target, slot, rationale) = if lower.contains("image") || lower.contains("video") {
@@ -167,7 +171,7 @@ fn route_mock_task(
         }
         _ => default_target.to_string(),
     };
-    let effort = resolve_reasoning_effort(prompt, effort_setting);
+    let effort = resolve_plan_mode_effort(prompt, effort_setting, plan_mode);
     (target, slot, effort, rationale)
 }
 
@@ -181,6 +185,8 @@ struct DecisionRouteReq {
     #[serde(default)]
     persistent_mode: bool,
     #[serde(default)]
+    plan_mode: bool,
+    #[serde(default)]
     base_max_tokens: Option<u32>,
 }
 
@@ -189,6 +195,7 @@ async fn api_decision_route(Json(req): Json<DecisionRouteReq>) -> Json<serde_jso
         &req.prompt,
         req.available_models.as_deref(),
         req.reasoning_effort,
+        req.plan_mode,
     );
     let base_max_tokens = req
         .base_max_tokens
@@ -210,6 +217,7 @@ fn generate_mock_content(
     messages: &[ChatReqMessage],
     effort_setting: ReasoningEffortSetting,
     persistent_mode: bool,
+    plan_mode: bool,
     effective_max_tokens: u32,
 ) -> String {
     let sys = messages
@@ -230,7 +238,7 @@ fn generate_mock_content(
             .nth(1)
             .map(|s| s.trim())
             .unwrap_or(user);
-        let (target, slot, effort, rationale) = route_mock_task(task_text, None, effort_setting);
+        let (target, slot, effort, rationale) = route_mock_task(task_text, None, effort_setting, plan_mode);
         let routed_max_tokens =
             effective_max_output_tokens(effort.default_max_output_tokens(), persistent_mode);
         serde_json::json!({
@@ -267,6 +275,13 @@ fn generate_mock_content(
             None => String::new(),
             Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
         }
+    } else if plan_mode || sys.contains("Read-Only Plan Mode") {
+        let clean_prompt = user.trim();
+        let short_goal: String = clean_prompt.chars().take(64).collect();
+        format!(
+            "## Implementation Plan: {}\nRead-only architecture plan prepared by {} before any workspace writes or shell execution.\n\n### Steps\n1. Inspect affected modules and lock exact data types for \"{}\"\n2. Implement the minimal end-to-end change across core and desktop UI\n3. Add targeted unit and Playwright regression tests for edge cases\n4. Run workspace tests and verify zero warnings before merging\n\n### Risks & Scope\n- Read-only planning pass: no files were edited and no shell commands ran\n- Approve & Execute when ready to switch out of Plan Mode and run the steps",
+            short_goal, model, short_goal
+        )
     } else if user.to_lowercase().contains("artifact") {
         format!(
             "Generated artifact for your request: \"{}\"\n\n```tsx\nexport function StatusCard() {{\n  return <div>Super Forge Ready</div>;\n}}\n```",
@@ -309,9 +324,12 @@ fn chunk_content_for_sse(content: &str) -> Vec<String> {
 async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
     let effort_setting = req.reasoning_effort.unwrap_or(ReasoningEffortSetting::Auto);
     let user_prompt = extract_user_prompt(&req.messages);
-    let effective_effort = effort_setting
-        .explicit()
-        .unwrap_or_else(|| infer_reasoning_effort(user_prompt));
+    let is_plan_mode = req.plan_mode
+        || req
+            .messages
+            .iter()
+            .any(|m| m.role == "system" && m.content.contains("Read-Only Plan Mode"));
+    let effective_effort = resolve_plan_mode_effort(user_prompt, effort_setting, is_plan_mode);
     let base_max_tokens = req
         .base_max_tokens
         .unwrap_or_else(|| effective_effort.default_max_output_tokens());
@@ -326,6 +344,7 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
         &req.messages,
         effort_setting,
         req.persistent_mode,
+        is_plan_mode,
         effective_max_tokens,
     );
     let completion_tokens = content.split_whitespace().count().max(1);
@@ -344,6 +363,7 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
                     "model": model,
                     "reasoning_effort": effective_effort,
                     "persistent_mode": req.persistent_mode,
+                    "plan_mode": is_plan_mode,
                     "max_tokens": effective_max_tokens,
                     "choices": [{
                         "index": 0,
@@ -361,6 +381,7 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
             "model": req.model,
             "reasoning_effort": effective_effort,
             "persistent_mode": req.persistent_mode,
+            "plan_mode": is_plan_mode,
             "max_tokens": effective_max_tokens,
             "choices": [{
                 "index": 0,
@@ -385,6 +406,7 @@ async fn chat_completions(Json(req): Json<ChatReq>) -> Response {
         "model": req.model,
         "reasoning_effort": effective_effort,
         "persistent_mode": req.persistent_mode,
+        "plan_mode": is_plan_mode,
         "max_tokens": effective_max_tokens,
         "choices": [{
             "index": 0,
@@ -720,6 +742,18 @@ async fn api_run_routine(
         )
             .into_response(),
     }
+}
+
+#[derive(Deserialize)]
+struct PlanParseReq {
+    markdown: String,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+async fn api_plan_parse(Json(req): Json<PlanParseReq>) -> Json<ExecutionPlan> {
+    let fallback = req.title.as_deref().unwrap_or("Implementation Plan");
+    Json(parse_plan_markdown(&req.markdown, fallback))
 }
 
 #[cfg(test)]
@@ -1114,5 +1148,45 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("External shell commands"));
+    }
+
+    #[tokio::test]
+    async fn plan_mode_chat_completion_and_parse_endpoint_work_end_to_end() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+
+        let resp: serde_json::Value = client
+            .post(format!("{base_url}/v1/chat/completions"))
+            .json(&serde_json::json!({
+                "model": "qwen2.5-coder-7b-q4",
+                "plan_mode": true,
+                "reasoning_effort": "auto",
+                "messages": [{ "role": "user", "content": "Add keyboard search to command palette" }]
+            }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+
+        assert_eq!(resp["plan_mode"], true);
+        assert_eq!(resp["reasoning_effort"], "high");
+        let md = resp["choices"][0]["message"]["content"].as_str().unwrap();
+        assert!(md.contains("## Implementation Plan:"));
+        assert!(md.contains("### Steps"));
+
+        let parsed: ExecutionPlan = client
+            .post(format!("{base_url}/api/plan/parse"))
+            .json(&serde_json::json!({ "markdown": md }))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert!(parsed.read_only);
+        assert_eq!(parsed.steps.len(), 4);
+        assert!(!parsed.risks.is_empty());
     }
 }

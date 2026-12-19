@@ -21,6 +21,7 @@ import {
   fetchRecommendations,
   fetchRoutines,
   fetchWorkspaceRules,
+  parseExecutionPlan,
   planCheckpointRewind,
   routeTaskViaDecisionModel,
   runRoutineNow,
@@ -35,6 +36,7 @@ import {
   ChatSessionItem,
   DictationState,
   DictationStyle,
+  ExecutionPlan,
   HardwareProfile,
   McpPluginItem,
   ModelRef,
@@ -197,6 +199,7 @@ interface PersistedState {
   reasoningEffort?: ReasoningEffortSetting | string;
   persistentMode?: boolean;
   rules?: WorkspaceRulesItem;
+  planMode?: boolean;
 }
 
 function loadPersisted(): PersistedState {
@@ -282,6 +285,9 @@ export function App() {
   });
   const [persistentMode, setPersistentMode] = useState<boolean>(
     () => persisted.persistentMode === true
+  );
+  const [planMode, setPlanMode] = useState<boolean>(
+    () => persisted.planMode === true
   );
 
   // Unified Settings modal
@@ -828,10 +834,11 @@ export function App() {
     setActiveArtifact({ title: art.title, code: art.content });
   };
 
-  const handleSubmit = async () => {
-    const rawPrompt = input.trim();
+  const handleSubmit = async (overridePrompt?: string, overridePlanMode?: boolean) => {
+    const rawPrompt = (overridePrompt ?? input).trim();
     if (!rawPrompt || isStreaming || !activeSession) return;
-    setInput("");
+    const effectivePlanMode = overridePlanMode ?? planMode;
+    if (overridePrompt === undefined) setInput("");
     setGatingNotice(null);
 
     // Handle slash commands locally
@@ -858,6 +865,16 @@ export function App() {
       }
       if (cmd === "/settings") {
         openSettings("models");
+        return;
+      }
+      if (cmd === "/plan") {
+        const next = !planMode;
+        setPlanMode(next);
+        appendSystemNote(
+          next
+            ? "Read-Only Plan Mode enabled — Super Forge will draft a structured implementation plan for your approval before making edits or running commands."
+            : "Read-Only Plan Mode disabled — returned to standard execution mode."
+        );
         return;
       }
       if (cmd === "/persistent") {
@@ -979,7 +996,8 @@ export function App() {
             availableChatModels.map((m) => m.id),
             reasoningEffort,
             persistentMode,
-            abortController.signal
+            abortController.signal,
+            effectivePlanMode
           );
           if (decision?.target_model) {
             targetModelId = decision.target_model;
@@ -1020,10 +1038,15 @@ export function App() {
         reasoningEffort,
         persistentMode,
         requestedMaxTokens,
-        abortController.signal
+        abortController.signal,
+        effectivePlanMode
       );
 
       const extracted = extractFirstCodeBlock(result.content);
+      const parsedPlan =
+        result.planMode || effectivePlanMode
+          ? await parseExecutionPlan(result.content, rawPrompt.slice(0, 60))
+          : undefined;
       setTotalTokens((t) => t + result.totalTokens);
 
       setSessions((prev) =>
@@ -1042,6 +1065,8 @@ export function App() {
                     reasoningEffort: result.reasoningEffort ?? resolvedEffort,
                     reasoningEffortAuto: effortWasAuto,
                     persistentMode: result.persistentMode ?? persistentMode,
+                    planMode: Boolean(result.planMode ?? effectivePlanMode),
+                    plan: parsedPlan,
                     maxTokensBudget: result.maxTokens ?? requestedMaxTokens,
                     artifactCode: extracted?.code,
                     artifactTitle: extracted?.title,
@@ -1096,6 +1121,86 @@ export function App() {
     }
   };
 
+  const handleTogglePlanStep = useCallback((messageId: string, stepId: string) => {
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === activeSession?.id
+          ? {
+              ...s,
+              messages: s.messages.map((m) =>
+                m.id === messageId && m.plan
+                  ? {
+                      ...m,
+                      plan: {
+                        ...m.plan,
+                        steps: m.plan.steps.map((st) =>
+                          st.id === stepId ? { ...st, completed: !st.completed } : st
+                        ),
+                      },
+                    }
+                  : m
+              ),
+            }
+          : s
+      )
+    );
+  }, [activeSession?.id]);
+
+  const handleOpenPlanAsArtifact = useCallback((plan: ExecutionPlan) => {
+    const md = [
+      `# ${plan.title}`,
+      "",
+      plan.summary,
+      "",
+      "## Steps",
+      ...plan.steps.map((s, i) => `${i + 1}. [${s.completed ? "x" : " "}] ${s.title}`),
+      "",
+      "## Risks & Scope",
+      ...plan.risks.map((r) => `- ${r}`),
+    ].join("\n");
+    setActiveArtifact({ title: plan.title, code: md });
+    const newArt: ArtifactItem = {
+      id: nextUid("art"),
+      title: plan.title,
+      language: "markdown",
+      code: md,
+      source: "chat",
+      updatedAt: shortDateLabel(),
+      accent: "emerald",
+    };
+    setArtifacts((prev) => [newArt, ...prev.filter((a) => a.title !== newArt.title)].slice(0, 12));
+  }, []);
+
+  const handleApproveAndExecutePlan = useCallback((messageId: string, plan: ExecutionPlan) => {
+    if (isStreaming) return;
+    setSessions((prev) =>
+      prev.map((s) =>
+        s.id === activeSession?.id
+          ? {
+              ...s,
+              messages: s.messages.map((m) =>
+                m.id === messageId && m.plan
+                  ? { ...m, plan: { ...m.plan, status: "approved" } }
+                  : m
+              ),
+            }
+          : s
+      )
+    );
+    setPlanMode(false);
+    const pending = plan.steps.filter((s) => !s.completed);
+    const stepsToRun = pending.length > 0 ? pending : plan.steps;
+    const execPrompt = [
+      `Execute approved plan: ${plan.title}`,
+      "",
+      "Steps:",
+      ...stepsToRun.map((s, idx) => `${idx + 1}. ${s.title}`),
+      "",
+      "Verify all tests and build checks pass before finishing.",
+    ].join("\n");
+    void handleSubmit(execPrompt, false);
+  }, [activeSession?.id, isStreaming, handleSubmit]);
+
   // Global keyboard shortcuts (Ctrl/Cmd+K or Ctrl/Cmd+P for Search/Command Palette, Esc for Dictation)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -1123,20 +1228,31 @@ export function App() {
       { id: "branch", label: "Fork current chat branch", section: "Chat", onRun: () => { handleBranchSession(); } },
       { id: "checkpoint", label: "Save rewind checkpoint", section: "Chat", onRun: () => { handleCreateCheckpoint(); } },
       { id: "rewind", label: "Open Rewind Timeline", section: "Chat", onRun: () => setRewindOpen(true) },
+      { id: "plan-mode", label: planMode ? "Disable Read-Only Plan Mode (/plan)" : "Enable Read-Only Plan Mode (/plan)", section: "Chat", onRun: () => setPlanMode((v) => !v) },
       { id: "compact", label: "Compact conversation context (/compact)", section: "Chat", onRun: () => { handleCompactSession(); } },
-      ...sessions.slice(0, 6).map((s) => ({
-        id: `jump-${s.id}`,
-        label: s.title,
-        section: "Recents",
-        onRun: () => {
-          setActiveSessionId(s.id);
-          if (s.projectId) setActiveProjectId(s.projectId);
-          setActiveView("chat");
-          setRewindNotice(null);
-        },
-      })),
+      ...sessions.map((s) => {
+        const lastMsg = s.messages[s.messages.length - 1];
+        const preview = lastMsg
+          ? lastMsg.content.replace(/\s+/g, " ").slice(0, 76) +
+            (lastMsg.content.length > 76 ? "…" : "")
+          : "Empty chat";
+        const fullText = s.messages.map((m) => m.content).join(" ");
+        return {
+          id: `jump-${s.id}`,
+          label: s.title,
+          section: s.pinned ? "Pinned" : "Chats",
+          subtitle: preview,
+          searchText: fullText,
+          onRun: () => {
+            setActiveSessionId(s.id);
+            if (s.projectId) setActiveProjectId(s.projectId);
+            setActiveView("chat");
+            setRewindNotice(null);
+          },
+        };
+      }),
     ],
-    [handleNewChat, openSettings, handleBranchSession, handleCreateCheckpoint, handleCompactSession, sessions]
+    [handleNewChat, openSettings, handleBranchSession, handleCreateCheckpoint, handleCompactSession, planMode, sessions]
   );
 
   const sessionContextTokens = useMemo(() => {
@@ -1292,7 +1408,7 @@ export function App() {
               <Composer
                 value={input}
                 onChange={setInput}
-                onSubmit={handleSubmit}
+                onSubmit={() => void handleSubmit()}
                 onStopStreaming={stopActiveStream}
                 disabled={isStreaming}
                 isStreaming={isStreaming}
@@ -1304,6 +1420,8 @@ export function App() {
                 onChangeReasoningEffort={setReasoningEffort}
                 persistentMode={persistentMode}
                 onTogglePersistentMode={() => setPersistentMode((v) => !v)}
+                planMode={planMode}
+                onTogglePlanMode={() => setPlanMode((v) => !v)}
                 projects={projects}
                 activeProjectId={activeProjectId}
                 onChangeProject={handleChangeProject}
@@ -1475,6 +1593,11 @@ export function App() {
                                 : REASONING_EFFORT_LABELS[msg.reasoningEffort]}
                             </span>
                           )}
+                          {msg.planMode && (
+                            <span className="plan-tag" data-testid="message-plan-tag">
+                              Read-Only Plan
+                            </span>
+                          )}
                           {msg.persistentMode && (
                             <span
                               className="persistent-tag"
@@ -1490,6 +1613,63 @@ export function App() {
                         <div className="message-content">
                           {msg.content || (msg.streaming ? "Thinking…" : "")}
                         </div>
+                        {msg.plan && (
+                          <div className="plan-card" data-testid="plan-card">
+                            <div className="plan-card-header">
+                              <div className="plan-card-title-wrap">
+                                <span className="plan-badge">Read-Only Plan</span>
+                                <strong className="plan-card-title">{msg.plan.title}</strong>
+                              </div>
+                              <span className={`plan-status-pill status-${msg.plan.status}`} data-testid="plan-status">
+                                {msg.plan.status === "approved" ? "Approved" : msg.plan.status === "executed" ? "Executed" : "Draft"}
+                              </span>
+                            </div>
+                            <p className="plan-card-summary">{msg.plan.summary}</p>
+                            <ul className="plan-steps">
+                              {msg.plan.steps.map((step) => (
+                                <li key={step.id} className="plan-step-item">
+                                  <label className="plan-step-label">
+                                    <input
+                                      type="checkbox"
+                                      checked={step.completed}
+                                      onChange={() => handleTogglePlanStep(msg.id, step.id)}
+                                    />
+                                    <span className={step.completed ? "completed" : ""}>{step.title}</span>
+                                  </label>
+                                </li>
+                              ))}
+                            </ul>
+                            {msg.plan.risks.length > 0 && (
+                              <div className="plan-risks">
+                                <div className="plan-risks-title">Scope &amp; guardrails</div>
+                                <ul>
+                                  {msg.plan.risks.map((risk, idx) => (
+                                    <li key={idx}>{risk}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            <div className="plan-actions">
+                              <button
+                                type="button"
+                                className="ghost-btn"
+                                onClick={() => handleOpenPlanAsArtifact(msg.plan!)}
+                                data-testid="plan-open-artifact-btn"
+                              >
+                                Open as Artifact
+                              </button>
+                              <button
+                                type="button"
+                                className="primary-btn"
+                                disabled={isStreaming || msg.plan.status === "approved"}
+                                onClick={() => handleApproveAndExecutePlan(msg.id, msg.plan!)}
+                                data-testid="approve-plan-btn"
+                              >
+                                {msg.plan.status === "approved" ? "Approved & Executing" : "Approve & Execute Plan"}
+                              </button>
+                            </div>
+                          </div>
+                        )}
                         {msg.artifactCode && msg.artifactTitle && (
                           <button
                             type="button"
@@ -1515,7 +1695,7 @@ export function App() {
                 <Composer
                   value={input}
                   onChange={setInput}
-                  onSubmit={handleSubmit}
+                  onSubmit={() => void handleSubmit()}
                   onStopStreaming={stopActiveStream}
                   disabled={isStreaming}
                   isStreaming={isStreaming}
@@ -1526,6 +1706,8 @@ export function App() {
                   onChangeReasoningEffort={setReasoningEffort}
                   persistentMode={persistentMode}
                   onTogglePersistentMode={() => setPersistentMode((v) => !v)}
+                  planMode={planMode}
+                  onTogglePlanMode={() => setPlanMode((v) => !v)}
                   projects={projects}
                   activeProjectId={activeProjectId}
                   onChangeProject={handleChangeProject}

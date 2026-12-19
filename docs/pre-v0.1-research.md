@@ -98,3 +98,21 @@
      - [Claude Help Center — Models, usage, and limits in Claude Code](https://support.claude.com/en/articles/14552983-models-usage-and-limits-in-claude-code)
      - [The New Stack — Claude Code will now summarize your session at 400K tokens instead of 1M](https://thenewstack.io/claude-code-400k-autocompact/)
    - **Super Forge response**: Upgraded the active chat header token pill into a live context-window meter (`{tokens} tok · {pct}% ctx`) and added the `/compact` slash command & Command Palette action to condense long threads while preserving project scope, reasoning effort, and persistent mode.
+
+
+## Hourly Sprint Pass 4 (Dec 18, 2026 — 6:00 PM PST)
+
+1. **Read-Only Plan Mode & Plan-First Workflows (Claude Code Plan Mode, Codex Read-Only Planning, Antigravity Plan Artifacts)**
+   - Users across XDA Developers, r/ClaudeCode, and r/ClaudeAI emphasize separating **planning** from **execution**: generating a structured, reviewable implementation plan before mutating files or running shell commands, and letting a higher-effort pass design the plan before approving execution.
+   - Meanwhile, Hacker News analysis of Claude Cowork (296 comments: 146 critics vs. 109 recommenders) highlights strong user skepticism toward agents that touch files or execute actions without an explicit read-only planning boundary.
+   - Sources:
+     - [XDA Developers (Dec 12, 2026) — I started letting Gemini Neon plan my Claude Code projects, and the difference was hard to ignore](https://www.xda-developers.com/started-letting-gemini-neon-plan-my-claude-code-projects-difference-was-hard-to-ignore/)
+     - [r/ClaudeCode — Be honest: how many of you are actually using Gemini 4 / Antigravity alongside Claude Code now?](https://www.reddit.com/r/ClaudeCode/comments/1ya9n2u/be_honest_how_many_of_you_are_actually_using/)
+     - [r/ClaudeAI — Claude writes the plan, ChatGPT reviews it, and they talk through a shared MCP channel instead of my clipboard](https://www.reddit.com/r/ClaudeAI/comments/1yhryhm/claude_writes_the_plan_chatgpt_reviews_it_and/)
+     - [HackerApproved (Nov 11, 2026) — Claude Cowork: what 296 Hacker News commenters say](https://hackerapproved.com/p/claude-cowork/)
+   - **Super Forge response**: Shipped end-to-end **Read-Only Plan Mode & Interactive Plan-to-Execute Workflow** across `sf-core` (`plan.rs`: `ExecutionPlan`, `PlanStep`, `parse_plan_markdown`, `format_plan_execution_prompt`), `sf-decision` (`resolve_plan_mode_effort` flooring Auto effort at `High` + read-only directive injection), `sf-mock-server` (`plan_mode` on `/v1/chat/completions` & `/api/decision/route` + `POST /api/plan/parse`), `src-tauri` (`parse_execution_plan`), and the desktop UI (inline below-composer `Plan` toggle, `/plan` slash command, interactive checklist Plan Card with Scope & Guardrails, Open as Artifact, and one-click **Approve & Execute Plan**).
+
+2. **Keyboard-First Full-History Chat Search (Claude Chat Search & Desktop UX)**
+   - Users rely on fast, keyboard-driven search across previous chat history to jump directly back into prior context without scrolling sidebar lists.
+   - Source: [Claude Help Center — Use Claude's chat search and memory to build on previous context](https://support.claude.com/en/articles/11817273-use-claude-s-chat-search-and-memory-to-build-on-previous-context)
+   - **Super Forge response**: Fixed `CommandPalette` (`Ctrl/Cmd+K`) to support full keyboard navigation (`ArrowUp`, `ArrowDown`, `Enter`, `Escape`) and upgraded it to search **all** chat sessions by both title and full message body with inline excerpt previews.

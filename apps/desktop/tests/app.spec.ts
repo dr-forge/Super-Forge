@@ -421,5 +421,68 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("chat-project-pill")).toContainText("sf-core");
     await expect(page.getByTestId("project-selector")).toHaveValue("proj-core");
   });
-});
 
+  test("command palette supports Escape, ArrowUp/ArrowDown/Enter navigation, and full-history message search", async ({ page }) => {
+    await page.goto("/");
+
+    // Create a first chat with a unique message body token
+    await page.getByTestId("prompt-input").fill("Discuss zephyr-kernel-9914 memory layout");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1, { timeout: 5000 });
+
+    // Start a second chat so the first chat is no longer active
+    await page.getByTestId("new-chat-btn").click();
+    await expect(page.getByTestId("home-center")).toBeVisible();
+
+    // Open Command Palette via Ctrl+K and verify Escape closes it
+    await page.keyboard.press("Control+k");
+    await expect(page.getByTestId("command-palette")).toBeVisible();
+    await page.keyboard.press("Escape");
+    await expect(page.getByTestId("command-palette")).toBeHidden();
+
+    // Reopen Command Palette, search by message content, and jump via Enter
+    await page.keyboard.press("Control+k");
+    const input = page.getByTestId("palette-input");
+    await input.fill("zephyr-kernel-9914");
+    await expect(page.getByTestId("palette-item-active")).toContainText("Discuss zephyr-kernel-9914");
+    await page.keyboard.press("Enter");
+
+    await expect(page.getByTestId("command-palette")).toBeHidden();
+    await expect(page.getByTestId("message-user").first()).toContainText("zephyr-kernel-9914");
+  });
+
+  test("Read-Only Plan Mode drafts an interactive plan card and Approve & Execute runs it", async ({ page }) => {
+    await page.goto("/");
+
+    // Enable Read-Only Plan Mode from the below-composer toggle
+    const planToggle = page.getByTestId("plan-mode-toggle");
+    await expect(planToggle).toHaveAttribute("aria-pressed", "false");
+    await planToggle.click();
+    await expect(planToggle).toHaveAttribute("aria-pressed", "true");
+
+    // Submit a prompt in Plan Mode
+    await page.getByTestId("prompt-input").fill("Add keyboard search to command palette");
+    await page.getByTestId("send-btn").click();
+
+    // Verify Plan badge, Auto->High effort floor, and interactive Plan Card
+    await expect(page.getByTestId("message-plan-tag")).toContainText("Read-Only Plan", { timeout: 5000 });
+    await expect(page.getByTestId("message-effort-tag").first()).toContainText("High");
+    const planCard = page.getByTestId("plan-card");
+    await expect(planCard).toBeVisible();
+    await expect(planCard).toContainText("Read-Only Plan");
+    await expect(planCard.locator('input[type="checkbox"]')).toHaveCount(4);
+
+    // Check off first step and open plan as Artifact
+    await planCard.locator('input[type="checkbox"]').first().check();
+    await page.getByTestId("plan-open-artifact-btn").click();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+
+    // Approve & Execute Plan: disables Plan Mode, marks plan Approved, and sends execution turn
+    await page.getByTestId("approve-plan-btn").click();
+    await expect(page.getByTestId("plan-status")).toContainText("Approved");
+    await expect(planToggle).toHaveAttribute("aria-pressed", "false");
+    await expect(page.getByTestId("message-user")).toHaveCount(2, { timeout: 5000 });
+    await expect(page.getByTestId("message-user").nth(1)).toContainText("Execute approved plan:");
+    await expect(page.getByTestId("message-assistant")).toHaveCount(2, { timeout: 5000 });
+  });
+});

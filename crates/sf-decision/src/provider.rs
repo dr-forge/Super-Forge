@@ -43,6 +43,8 @@ pub struct CompletionRequest {
     pub reasoning_effort: Option<ReasoningEffort>,
     #[serde(default)]
     pub persistent_mode: bool,
+    #[serde(default)]
+    pub plan_mode: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
