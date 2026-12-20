@@ -1262,6 +1262,10 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     // Resume queue before live streaming auto-drain test
     await input.fill("/queue resume");
     await input.press("Enter");
+    // The resume note is the session's first message, which swaps the centered home composer
+    // for the docked composer. Wait for that remount so the next fill/Enter is not lost.
+    await expect(page.getByText("Prompt queue resumed.")).toBeVisible();
+    await expect(page.getByTestId("home-center")).toHaveCount(0);
 
     // 2. Intercept the first /v1/chat/completions call so we can queue a follow-up mid-stream
     let releaseFirst!: () => void;
