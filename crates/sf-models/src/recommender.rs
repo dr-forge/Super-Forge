@@ -3,20 +3,16 @@ use serde::{Deserialize, Serialize};
 use crate::catalog::{CatalogEntry, CatalogSlot};
 use crate::hardware::HardwareProfile;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PreferencePriority {
+    #[default]
     Balanced,
     Speed,
     Quality,
     LowMemory,
 }
 
-impl Default for PreferencePriority {
-    fn default() -> Self {
-        Self::Balanced
-    }
-}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UserPreferences {
@@ -43,7 +39,7 @@ pub fn recommend_for_slot(
     let mut recs: Vec<Recommendation> = catalog
         .iter()
         .filter(|e| e.slot == slot)
-        .filter(|e| prefs.max_disk_mb.map_or(true, |max| e.size_mb <= max))
+        .filter(|e| prefs.max_disk_mb.is_none_or(|max| e.size_mb <= max))
         .map(|entry| {
             let fits_ram = hw.total_ram_mb >= entry.min_ram_mb;
             let fits_vram = entry.min_vram_mb == 0 || best_vram >= entry.min_vram_mb;

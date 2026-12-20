@@ -542,8 +542,8 @@ fn has_pipe_to_shell_stage(normalized_lower: &str) -> bool {
     let mut stages = normalized_lower.split('|');
     let _first = stages.next();
     for stage in stages {
-        let mut tokens = stage.split_whitespace();
-        while let Some(tok) = tokens.next() {
+        let tokens = stage.split_whitespace();
+        for tok in tokens {
             let base = tok.rsplit('/').next().unwrap_or(tok);
             if matches!(base, "env" | "sudo" | "doas" | "command") {
                 continue;

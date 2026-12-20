@@ -59,6 +59,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - name: Build desktop frontend (frontendDist ../dist is gitignored)
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
       - name: Install Tauri v2 Linux system libraries
         run: |
           sudo apt-get update

@@ -16,7 +16,6 @@ rust-version = "1.85"
 license = "MIT"
 
 [workspace.dependencies]
-anyhow = "1.0"
 async-trait = "0.1"
 axum = "0.8"
 bytes = "1.9"

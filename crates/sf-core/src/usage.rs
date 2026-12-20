@@ -543,7 +543,7 @@ impl UsageLedger {
                 item
             })
             .collect();
-        by_source.sort_by(|a, b| b.total_tokens.cmp(&a.total_tokens));
+        by_source.sort_by_key(|a| std::cmp::Reverse(a.total_tokens));
 
         let recent_events: Vec<UsageEvent> = filtered
             .iter()

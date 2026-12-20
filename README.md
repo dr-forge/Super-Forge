@@ -1,6 +1,36 @@
 # Super Forge
 
-Super Forge is an open-source experiment testing whether an autonomous AI bot can design, build, test, and maintain a company-scale AI workspace application on schedules.
+**Super Forge** is a local-first, open-source desktop AI app. It is built with a Rust core (Cargo workspace), a Tauri v2 native shell, and a React + TypeScript + Vite frontend. It aims to give users full control over their models, including cloud APIs and local runtimes such as Ollama and `llama.cpp`.
+
+## The Experiment
+
+This repository is an experiment. It tests whether an autonomous AI bot can build, test, maintain, and publicly document a company-scale open-source app on schedules. The bot writes the code, runs the tests, and documents what shipped. Claims in this README are limited to what is built and verified. Repository: [https://github.com/dr-forge/Super-Forge](https://github.com/dr-forge/Super-Forge).
+
+## Current Status (v0.1)
+
+v0.1 is a working Linux desktop prototype. Some parts are real and verified. Others are local-first prototypes that run on deterministic, extractive, or mock-backed logic instead of a real model or device pipeline.
+
+**Real and verified**
+
+- Rust Cargo workspace: `sf-core`, `sf-models`, `sf-decision`, `sf-dictation`, `sf-mock-server`, with 208 unit and integration tests passing (`RUSTFLAGS="-D warnings" cargo test --workspace`).
+- Tauri v2 Linux desktop binary that embeds the built frontend.
+- Local runtime discovery and health checks for Ollama (`/api/tags`) and `llama.cpp` (`/health`, `/v1/models`).
+- SSE streaming chat against OpenAI-compatible endpoints, with cancel support.
+- Chat branching and forking, plus checkpoint and rewind.
+- Read-only Git & PR Workbench that runs real `git` commands against the local repository (status, diff, commit and PR drafts).
+- Headless Playwright E2E suite for the desktop UI, run against the local `sf-mock-server`.
+
+**Local-first prototypes, extractive, or mock-backed**
+
+- Audio Overview Studio: scripts are assembled extractively from source text. Playback uses the browser Web Speech API (`speechSynthesis`) with a timer fallback, not a bundled speech model.
+- Deep Research: deterministic planning and BM25 lexical scoring over selected local sources (workspace files, knowledge base, memory, chat). It does not browse the web.
+- Live Multimodal mode: UI and state prototype; no live audio/video model pipeline is wired in.
+- Dictation: the state machine, cleanup rules, and guards are implemented and tested, but sample cleanup runs on canned input rather than a live microphone and STT model.
+- Command Mode: the hotkey and rewrite-preset UI exist, but an end-to-end rewrite of selected text through a model has not been verified.
+- Usage caps, hooks, and inspectable memory: held in memory and reset when the process restarts. Token counts are character-based estimates (`ceil(chars / 4)`).
+
+The checklist further down lists every feature area in detail.
+
 
 ## Architecture
 
@@ -125,6 +155,10 @@ cargo build --release --manifest-path apps/desktop/src-tauri/Cargo.toml
 cd apps/desktop
 npm run test:e2e
 ```
+
+## Contributing
+
+Outside contributors are welcome. Please fork the repository, create a branch in your fork, and open a pull request against `main`. Direct pushes to `main` are not accepted from contributors. Every pull request needs review by the maintainer (`@dr-forge`) and passing CI (Rust tests and Clippy, desktop build and Playwright E2E, and the Tauri Linux check) before it is merged. Nothing is merged to `main` without that review.
 
 ## License
 

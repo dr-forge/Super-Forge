@@ -160,13 +160,15 @@ mod tests {
 
     #[test]
     fn unlocks_features_once_slots_are_activated() {
-        let mut cfg = ModelSlotsConfig::default();
-        cfg.decision = Some(ModelRef::local("qwen2.5-1.5b", "Qwen2.5 1.5B", ProviderKind::Ollama));
-        cfg.stt_tts = Some(SpeechModelRef::Standalone {
-            stt: Some(ModelRef::local("parakeet-tdt-0.6b", "Parakeet TDT 0.6B", ProviderKind::LocalOnnx)),
-            tts: Some(ModelRef::local("kokoro-82m", "Kokoro 82M", ProviderKind::LocalOnnx)),
-        });
-        cfg.multimodal = Some(ModelRef::local("qwen2.5-omni-7b", "Qwen2.5 Omni 7B", ProviderKind::LlamaCpp));
+        let cfg = ModelSlotsConfig {
+            decision: Some(ModelRef::local("qwen2.5-1.5b", "Qwen2.5 1.5B", ProviderKind::Ollama)),
+            stt_tts: Some(SpeechModelRef::Standalone {
+                stt: Some(ModelRef::local("parakeet-tdt-0.6b", "Parakeet TDT 0.6B", ProviderKind::LocalOnnx)),
+                tts: Some(ModelRef::local("kokoro-82m", "Kokoro 82M", ProviderKind::LocalOnnx)),
+            }),
+            multimodal: Some(ModelRef::local("qwen2.5-omni-7b", "Qwen2.5 Omni 7B", ProviderKind::LlamaCpp)),
+            ..Default::default()
+        };
 
         assert!(CapabilityGate::check(&cfg, FeatureKind::AutoDelegate).is_allowed());
         assert!(CapabilityGate::check(&cfg, FeatureKind::AutoModeCommandReview).is_allowed());

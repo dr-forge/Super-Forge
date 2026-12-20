@@ -3,20 +3,16 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use sf_decision::{ChatMessage, CompletionRequest, ModelProvider};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum CleanupStyle {
+    #[default]
     Polished,
     Casual,
     Formal,
     Verbatim,
 }
 
-impl Default for CleanupStyle {
-    fn default() -> Self {
-        Self::Polished
-    }
-}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CleanupConfig {
@@ -320,7 +316,7 @@ fn clean_line(line: &str, custom_dictionary: &HashMap<String, String>) -> String
                     let prev_has_terminal = prev.ends_with('.') || prev.ends_with('?') || prev.ends_with('!');
                     let curr_has_terminal = curr_trail.contains('.') || curr_trail.contains('?') || curr_trail.contains('!');
                     if !prev_has_terminal && curr_has_terminal {
-                        let trimmed_prev = prev.trim_end_matches(|c: char| matches!(c, ',' | ';' | ':'));
+                        let trimmed_prev = prev.trim_end_matches([',', ';', ':']);
                         *prev = format!("{}{}", trimmed_prev, curr_trail);
                     } else if !prev.ends_with(|c: char| is_token_affix_punct(c)) {
                         prev.push_str(curr_trail);

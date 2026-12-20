@@ -437,13 +437,11 @@ fn transform_point(p: [f32; 3], rot_deg: Vec3, pos: Vec3) -> [f32; 3] {
 fn append_box(
     verts: &mut Vec<[f32; 3]>,
     tris: &mut Vec<[u32; 3]>,
-    cx: f32,
-    cy: f32,
-    cz: f32,
-    w: f32,
-    h: f32,
-    d: f32,
+    center: [f32; 3],
+    size: [f32; 3],
 ) {
+    let [cx, cy, cz] = center;
+    let [w, h, d] = size;
     let base = verts.len() as u32;
     let hx = w * 0.5;
     let hy = h * 0.5;
@@ -487,12 +485,8 @@ fn gen_cube(params: ModelPartParams) -> PartGeometry {
     append_box(
         &mut vertices,
         &mut triangles,
-        0.0,
-        0.0,
-        0.0,
-        params.width,
-        params.height,
-        params.depth,
+        [0.0, 0.0, 0.0],
+        [params.width, params.height, params.depth],
     );
     PartGeometry { vertices, triangles }
 }

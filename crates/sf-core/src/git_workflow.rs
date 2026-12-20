@@ -247,7 +247,7 @@ struct StatusEntry {
 fn unquote_path(p: &str) -> String {
     let p = p.trim();
     if p.len() >= 2 && p.starts_with('"') && p.ends_with('"') {
-        let inner = p[1..p.len() - 1].as_bytes();
+        let inner = &p.as_bytes()[1..p.len() - 1];
         let mut out: Vec<u8> = Vec::with_capacity(inner.len());
         let mut i = 0;
         while i < inner.len() {
@@ -654,9 +654,9 @@ fn find_assigned_secret(line: &str) -> Option<&'static str> {
         while let Some(pos) = lower[from..].find(key) {
             let idx = from + pos;
             let after = &line[idx + key.len()..];
-            let after_trim = after.trim_start_matches(|c: char| matches!(c, '"' | '\'' | '`' | ' '));
+            let after_trim = after.trim_start_matches(['"', '\'', '`', ' ']);
             if let Some(rest) = after_trim.strip_prefix('=').or_else(|| after_trim.strip_prefix(':')) {
-                let value = rest.trim().trim_start_matches(|c: char| matches!(c, '"' | '\'' | '`'));
+                let value = rest.trim().trim_start_matches(['"', '\'', '`']);
                 let value = value.split_whitespace().next().unwrap_or("");
                 if looks_like_token(value) {
                     return Some(label);

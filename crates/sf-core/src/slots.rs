@@ -250,21 +250,25 @@ mod tests {
 
     #[test]
     fn native_audio_multimodal_activates_both_stt_and_tts() {
-        let mut cfg = ModelSlotsConfig::default();
-        cfg.stt_tts = Some(SpeechModelRef::NativeAudioMultimodal {
-            model: ModelRef::local("qwen2.5-omni-7b", "Qwen2.5 Omni 7B", ProviderKind::LlamaCpp),
-        });
+        let cfg = ModelSlotsConfig {
+            stt_tts: Some(SpeechModelRef::NativeAudioMultimodal {
+                model: ModelRef::local("qwen2.5-omni-7b", "Qwen2.5 Omni 7B", ProviderKind::LlamaCpp),
+            }),
+            ..Default::default()
+        };
         assert!(cfg.has_stt());
         assert!(cfg.has_tts());
     }
 
     #[test]
     fn standalone_stt_only_does_not_activate_tts() {
-        let mut cfg = ModelSlotsConfig::default();
-        cfg.stt_tts = Some(SpeechModelRef::Standalone {
-            stt: Some(ModelRef::local("parakeet-tdt-0.6b", "Parakeet TDT 0.6B", ProviderKind::LocalOnnx)),
-            tts: None,
-        });
+        let cfg = ModelSlotsConfig {
+            stt_tts: Some(SpeechModelRef::Standalone {
+                stt: Some(ModelRef::local("parakeet-tdt-0.6b", "Parakeet TDT 0.6B", ProviderKind::LocalOnnx)),
+                tts: None,
+            }),
+            ..Default::default()
+        };
         assert!(cfg.has_stt());
         assert!(!cfg.has_tts());
     }
