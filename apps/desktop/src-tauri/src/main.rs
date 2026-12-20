@@ -260,7 +260,11 @@ fn review_command(
     }
     let cwd = working_dir
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "/workspace/super-forge".into());
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| ".".into())
+        });
     Ok(assess_command_safety(
         &command,
         &cwd,
@@ -282,7 +286,11 @@ fn run_sandboxed_command(
     }
     let cwd = working_dir
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "/workspace/super-forge".into());
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| ".".into())
+        });
     let now_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)

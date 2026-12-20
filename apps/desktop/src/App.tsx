@@ -151,21 +151,21 @@ const INITIAL_PROJECTS: ProjectItem[] = [
   {
     id: "proj-sf",
     name: "super-forge",
-    path: "/workspace/super-forge",
+    path: ".",
     pinned: true,
     description: "Main Rust + Tauri v2 Super Forge monorepo.",
   },
   {
     id: "proj-core",
     name: "sf-core",
-    path: "/workspace/super-forge/crates/sf-core",
+    path: "crates/sf-core",
     pinned: false,
     description: "Core domain crates: sessions, slots, gating, and routines.",
   },
   {
     id: "proj-desktop",
     name: "apps/desktop",
-    path: "/workspace/super-forge/apps/desktop",
+    path: "apps/desktop",
     pinned: false,
     description: "Tauri v2 desktop frontend and Playwright E2E suite.",
   },
@@ -3194,7 +3194,7 @@ export function App() {
 
       <CommandTerminalDrawer
         open={commandTerminalOpen}
-        workingDir={projects.find((p) => p.id === activeProjectId)?.path ?? "/workspace/super-forge"}
+        workingDir={projects.find((p) => p.id === activeProjectId)?.path ?? "."}
         initialCommand={commandTerminalInitial}
         policyMode={commandPolicyMode}
         onChangePolicyMode={setCommandPolicyMode}

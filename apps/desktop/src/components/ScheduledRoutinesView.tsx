@@ -58,7 +58,7 @@ export function ScheduledRoutinesView({
   const [name, setName] = useState("");
   const [prompt, setPrompt] = useState("");
   const [projectPath, setProjectPath] = useState(
-    projects[0]?.path || "/workspace/super-forge"
+    projects[0]?.path || "."
   );
   const [cadence, setCadence] = useState<RoutineCadence>("daily");
   const [modelSlot, setModelSlot] = useState("auto_delegate");

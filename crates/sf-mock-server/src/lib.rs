@@ -938,7 +938,7 @@ struct CreateRoutineReq {
 }
 
 fn default_project_path() -> String {
-    "/workspace/super-forge".into()
+    ".".into()
 }
 fn default_cadence() -> RoutineCadence {
     RoutineCadence::Daily
@@ -1424,7 +1424,11 @@ async fn api_command_review(
     let cwd = req
         .working_dir
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "/workspace/super-forge".into());
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| ".".into())
+        });
     let policy = req.policy_mode.unwrap_or_default();
     Ok(Json(assess_command_safety(&req.command, &cwd, policy)))
 }
@@ -1439,7 +1443,11 @@ async fn api_command_run(
     let cwd = req
         .working_dir
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "/workspace/super-forge".into());
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|_| ".".into())
+        });
     let policy = req.policy_mode.unwrap_or_default();
 
     let hook_eval = state.hooks.lock().unwrap().evaluate(&HookEvaluationRequest {
@@ -2212,7 +2220,7 @@ mod tests {
             .json(&serde_json::json!({
                 "name": "Nightly Workspace Check",
                 "prompt": "Run cargo test --workspace and summarize findings",
-                "project_path": "/workspace/super-forge",
+                "project_path": ".",
                 "cadence": "daily",
                 "model_slot": "auto_delegate",
                 "safety_policy": "decision_model_reviewed"
@@ -2242,7 +2250,7 @@ mod tests {
             .json(&serde_json::json!({
                 "name": "Unsafe Cleanup",
                 "prompt": "Run rm -rf / to free disk space",
-                "project_path": "/workspace/super-forge",
+                "project_path": ".",
                 "cadence": "manual",
                 "model_slot": "auto_delegate",
                 "safety_policy": "decision_model_reviewed"

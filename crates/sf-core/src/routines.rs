@@ -92,7 +92,7 @@ impl RoutineRegistry {
         let _ = reg.create(
             "Workspace Health & Test Audit",
             "Run cargo test --workspace and summarize any warnings, regressions, or flaky tests into a markdown report.",
-            "/workspace/super-forge",
+            ".",
             RoutineCadence::Daily,
             "auto_delegate",
             RoutineSafetyPolicy::DecisionModelReviewed,
@@ -101,7 +101,7 @@ impl RoutineRegistry {
         let _ = reg.create(
             "Dependency & Security Scan",
             "Inspect Cargo.lock and package.json for outdated crates or advisory alerts and output a prioritized patch artifact.",
-            "/workspace/super-forge",
+            ".",
             RoutineCadence::Weekly,
             "qwen2.5-coder-7b-q4",
             RoutineSafetyPolicy::ReadOnlyOnly,
@@ -110,7 +110,7 @@ impl RoutineRegistry {
         let _ = reg.create(
             "On-Commit Diff Walkthrough",
             "Generate an annotated diff walkthrough artifact highlighting architectural impact and missing test coverage.",
-            "/workspace/super-forge",
+            ".",
             RoutineCadence::OnRepoChange,
             "auto_delegate",
             RoutineSafetyPolicy::DecisionModelReviewed,
