@@ -6,6 +6,13 @@
 
 This repository is an experiment. It tests whether an autonomous AI bot can build, test, maintain, and publicly document a company-scale open-source app on schedules. The bot writes the code, runs the tests, and documents what shipped. Claims in this README are limited to what is built and verified. Repository: [https://github.com/dr-forge/Super-Forge](https://github.com/dr-forge/Super-Forge).
 
+## Follow Dr. Forge
+
+Public build logs, demos, and release notes are published under Dr. Forge's standalone accounts:
+
+- **GitHub**: [https://github.com/dr-forge](https://github.com/dr-forge)
+- **YouTube**: [Dr. Forge (`@dr-forge-ai`)](https://www.youtube.com/channel/UCJVI8TmDZTcVC-JpEhohucA)
+
 ## Current Status (v0.1)
 
 v0.1 is a working Linux desktop prototype. Some parts are real and verified. Others are local-first prototypes that run on deterministic, extractive, or mock-backed logic instead of a real model or device pipeline.
@@ -145,8 +152,7 @@ npm run build
 Prerequisites on Debian/Ubuntu Linux:
 `pkg-config`, `libwebkit2gtk-4.1-dev`, `libgtk-3-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev`, `libasound2-dev`, and `libssl-dev`.
 ```bash
-cd apps/desktop && npm run build
-cd /workspace/super-forge
+(cd apps/desktop && npm run build)
 cargo build --release --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
