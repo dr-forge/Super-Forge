@@ -2427,12 +2427,27 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     const count = await rows.count();
     if (count > 0) {
       await expect(rows.first().getByTestId("git-reading-badge")).toBeVisible();
-      await rows.first().click();
-      await expect(page.getByTestId("git-diff-hunk").first()).toBeVisible();
-      const changed = page.locator(
-        '[data-testid="git-diff-line-added"], [data-testid="git-diff-line-removed"]'
-      );
-      await expect(changed.first()).toBeVisible();
+      // Earlier tests rewrite docs/screenshots/*.png with fresh timestamps, so the
+      // first changed file can be binary. Inspect a text file when one is changed.
+      let textRow = -1;
+      for (let i = 0; i < count; i++) {
+        const p = (await rows.nth(i).getAttribute("data-path")) ?? "";
+        if (!/\.(png|jpe?g|gif|webp|ico)$/i.test(p)) {
+          textRow = i;
+          break;
+        }
+      }
+      if (textRow >= 0) {
+        await rows.nth(textRow).click();
+        await expect(page.getByTestId("git-diff-hunk").first()).toBeVisible();
+        const changed = page.locator(
+          '[data-testid="git-diff-line-added"], [data-testid="git-diff-line-removed"]'
+        );
+        await expect(changed.first()).toBeVisible();
+      } else {
+        await rows.first().click();
+        await expect(page.getByTestId("git-diff-viewer")).toContainText("Binary file");
+      }
       if (count > 1) {
         const secondPath = await rows.nth(1).getAttribute("data-path");
         await rows.nth(1).click();
