@@ -970,7 +970,9 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
   });
 
   const pillTokens = async (page: import("@playwright/test").Page) => {
-    const text = (await page.getByTestId("context-budget-pill").textContent()) ?? "";
+    const pill = page.getByTestId("context-budget-pill");
+    await expect(pill).toHaveAttribute("data-budget-synced", "true", { timeout: 8000 });
+    const text = (await pill.textContent()) ?? "";
     return Number((text.match(/^\s*([\d,]+)/)?.[1] ?? "NaN").replace(/,/g, ""));
   };
 
@@ -2578,6 +2580,19 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
   test("Live Multimodal Mode (/live): active Slot 4 session lifecycle, channel toggles, multimodal turns, kill switch, and Canvas handoff", async ({
     page,
   }) => {
+    // Ensure any leftover active/paused live session from a prior run on a reused mock server is ended.
+    const existingLive = await page.request.get("http://127.0.0.1:4177/api/live/sessions");
+    if (existingLive.ok()) {
+      const sessions: Array<{ id: string; state: string }> = await existingLive.json();
+      for (const s of sessions) {
+        if (s.state === "active" || s.state === "paused") {
+          await page.request.post(`http://127.0.0.1:4177/api/live/sessions/${s.id}/state`, {
+            data: { state: "ended" },
+          });
+        }
+      }
+    }
+
     await page.goto("/");
 
     // Activate Slot 4 (Multimodal) via Settings -> Models
@@ -2642,6 +2657,16 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("live-multimodal-drawer")).toBeHidden();
     await expect(page.getByTestId("artifact-canvas")).toBeVisible();
     await expect(page.getByTestId("artifact-canvas")).toContainText("Cargo Build Pane");
+
+    // Reopen /live and end the session cleanly so the full lifecycle is verified and no paused session bleeds into subsequent runs
+    await page.keyboard.press("Control+k");
+    await page.getByTestId("palette-input").fill("/live");
+    await page.keyboard.press("Enter");
+    await expect(page.getByTestId("live-multimodal-drawer")).toBeVisible();
+    await expect(page.getByTestId("live-session-state")).toHaveText("PAUSED");
+    await page.getByTestId("live-end-btn").click();
+    await expect(page.getByTestId("live-session-state")).toHaveText("ENDED");
+    await expect(page.getByTestId("live-start-btn")).toBeVisible();
   });
 
   test("Local-First 3D Modeling Workbench (/3d): presets, parametric edit, telemetry, STL/OBJ export, and Artifact Canvas handoff", async ({
