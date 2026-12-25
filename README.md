@@ -69,13 +69,13 @@ Build logs, demos, and release notes from the experiment are posted here:
 
 ## Run it locally
 
-You need Rust (stable), Node.js, and npm. The native desktop app currently targets Linux.
+You need Rust (stable), Node.js, and npm. The native desktop app builds and runs on both **Linux** and **Windows**.
 
-On Debian or Ubuntu, install the desktop app's system libraries first:
-
-```bash
-sudo apt-get install pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libssl-dev
-```
+- **Linux (Debian / Ubuntu):** install the desktop app's system libraries first:
+  ```bash
+  sudo apt-get install pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev libasound2-dev libssl-dev
+  ```
+- **Windows:** install the Visual Studio C++ Build Tools (Desktop development with C++) and Microsoft Edge WebView2 (preinstalled on Windows 11 and most Windows 10 systems).
 
 Build the app:
 
@@ -87,7 +87,7 @@ npm --prefix apps/desktop run build
 cargo build --release --manifest-path apps/desktop/src-tauri/Cargo.toml
 ```
 
-The desktop app is written to `apps/desktop/src-tauri/target/release/super-forge-desktop`.
+The desktop app is written to `apps/desktop/src-tauri/target/release/super-forge-desktop` on Linux or `apps\desktop\src-tauri\target\release\super-forge-desktop.exe` on Windows.
 
 To try the interface in a browser without a real model, start the built-in mock model server and the development server:
 
@@ -110,7 +110,7 @@ npm --prefix apps/desktop run test:e2e
 
 - **Rust core** (`crates/`): five small libraries handle chat and workspace logic, model downloads and local runtimes, the Decision Model, dictation, and a local mock model server used for testing.
 - **Desktop app** (`apps/desktop`): a Tauri v2 shell with a React and TypeScript interface.
-- **Tests**: 208 Rust tests and 69 headless browser tests of the interface, all passing. Every pull request also runs them in GitHub Actions, along with a check that the native Linux app compiles.
+- **Tests**: Rust workspace tests and 69 headless browser tests of the interface, all passing. Every pull request runs them in GitHub Actions across Linux and Windows, including native desktop builds on both platforms.
 - **Background reading**: notes from the research done before v0.1 are in [`docs/pre-v0.1-research.md`](docs/pre-v0.1-research.md).
 
 ## Contributing

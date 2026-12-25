@@ -1,10 +1,22 @@
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "@playwright/test";
 
+const configDir = path.dirname(fileURLToPath(import.meta.url));
 const systemChrome = "/usr/bin/google-chrome";
 const executablePath =
   process.env.PLAYWRIGHT_CHROME_PATH ??
   (fs.existsSync(systemChrome) ? systemChrome : undefined);
+
+const mockServerBin = path.resolve(
+  configDir,
+  "..",
+  "..",
+  "target",
+  "debug",
+  process.platform === "win32" ? "sf-mock-server.exe" : "sf-mock-server"
+);
 
 export default defineConfig({
   testDir: "./tests",
@@ -20,7 +32,7 @@ export default defineConfig({
   },
   webServer: [
     {
-      command: "../../target/debug/sf-mock-server --port 4177",
+      command: `"${mockServerBin}" --port 4177`,
       url: "http://127.0.0.1:4177/health",
       reuseExistingServer: !process.env.CI,
       timeout: 15_000,
