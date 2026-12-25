@@ -613,7 +613,7 @@ export function App() {
         setHardwareSummary(res.summary);
       })
       .catch(() => {
-        setHardwareSummary("Local Linux VM · hardware telemetry offline");
+        setHardwareSummary("Local host · hardware telemetry offline");
       });
 
     fetchMcpPlugins()

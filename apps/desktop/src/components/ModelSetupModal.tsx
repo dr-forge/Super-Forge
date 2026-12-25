@@ -29,7 +29,7 @@ export function ModelSetupModal({
 }: ModelSetupModalProps) {
   const [activeTab, setActiveTab] = useState<CatalogSlot>(initialSlot);
   const [priority, setPriority] = useState<PreferencePriority>("balanced");
-  const [hwSummary, setHwSummary] = useState<string>("Detecting Linux hardware...");
+  const [hwSummary, setHwSummary] = useState<string>("Detecting local hardware...");
   const [recs, setRecs] = useState<Recommendation[]>([]);
   const [loading, setLoading] = useState(false);
 

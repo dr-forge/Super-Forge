@@ -1255,6 +1255,20 @@ pub fn inspect_git_workflow(path: Option<&str>) -> GitWorkflowSnapshot {
     }
 }
 
+fn is_safe_relative_repo_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('\\') {
+        return false;
+    }
+    let bytes = rel.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return false;
+    }
+    if Path::new(rel).is_absolute() {
+        return false;
+    }
+    !rel.split(['/', '\\']).any(|s| s == "..")
+}
+
 /// Returns the diff hunks for one changed file (staged, unstaged, and/or untracked content).
 pub fn git_file_diff(path: Option<&str>, file: &str) -> GitFileDiff {
     let requested = requested_path(path);
@@ -1273,7 +1287,7 @@ pub fn git_file_diff(path: Option<&str>, file: &str) -> GitFileDiff {
         Err(e) => return fail(false, e),
     };
     let rel = file.trim();
-    if rel.is_empty() || rel.starts_with('/') || rel.split('/').any(|s| s == "..") {
+    if !is_safe_relative_repo_path(rel) {
         return fail(true, "File path must be relative to the repository root.".into());
     }
     let porcelain = match run_git(&root, &["status", "--porcelain=v1", "-b", "--untracked-files=all"]) {
@@ -1361,6 +1375,7 @@ mod tests {
                 repo.git(&["config", "user.name", "Super Forge"]);
                 repo.git(&["config", "user.email", "super-forge@users.noreply.github.com"]);
                 repo.git(&["config", "commit.gpgsign", "false"]);
+                repo.git(&["config", "core.autocrlf", "false"]);
             }
             repo
         }
@@ -1637,5 +1652,19 @@ mod tests {
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].path, "docs/café.md");
         assert_eq!(entries[1].path, "notes/日本語.txt");
+    }
+
+    #[test]
+    fn rejects_windows_absolute_and_backslash_traversal_paths() {
+        let repo = seeded();
+        for bad in [
+            r"C:\Windows\win.ini",
+            r"..\..\etc\passwd",
+            r"\server\share\file.txt",
+            r"crates\..\secret.txt",
+        ] {
+            let diff = git_file_diff(Some(&repo.path()), bad);
+            assert!(diff.error.is_some(), "expected rejection for {bad}");
+        }
     }
 }
