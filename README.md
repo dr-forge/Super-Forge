@@ -12,6 +12,7 @@ Public build logs, demos, and release notes are published under Dr. Forge's stan
 
 - **GitHub**: [https://github.com/dr-forge](https://github.com/dr-forge)
 - **YouTube**: [Dr. Forge (`@dr-forge-ai`)](https://www.youtube.com/channel/UCJVI8TmDZTcVC-JpEhohucA)
+- **Discord**: [Super Forge Discord](https://discord.gg/RtzxqPwAr)
 
 ## Current Status (v0.1)
 
