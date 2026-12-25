@@ -404,6 +404,7 @@ export function App() {
     return v === 50 || v === 75 || v === 90 || v === 0 ? v : 75;
   });
   const [contextBudget, setContextBudget] = useState<ContextBudget | null>(null);
+  const [syncedBudgetKey, setSyncedBudgetKey] = useState<string | null>(null);
   const streamAbortRef = useRef<AbortController | null>(null);
 
   const [slots, setSlots] = useState<ModelSlotsConfig>(persisted.slots ?? INITIAL_SLOTS);
@@ -452,6 +453,7 @@ export function App() {
       content: "# Super Forge Project Rules\n- Prefer small, testable Rust and TypeScript modules.\n",
     }
   );
+  const [rulesLoaded, setRulesLoaded] = useState<boolean>(Boolean(persisted.rules));
   const [rulesSavedNotice, setRulesSavedNotice] = useState(false);
   const [mcpPlugins, setMcpPlugins] = useState<McpPluginItem[]>([]);
 
@@ -639,7 +641,10 @@ export function App() {
       .then((r) => {
         if (!persisted.rules) setRules(r);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        setRulesLoaded(true);
+      });
 
     fetchRoutines()
       .then((list) => setRoutines(list))
@@ -2161,6 +2166,14 @@ export function App() {
     [activeMessages]
   );
 
+  const contextBudgetKey = useMemo(
+    () =>
+      `${autoCompactThreshold}:${startupRulesText.length}:${activeContextTurns
+        .map((t) => `${t.role}:${t.content.length}`)
+        .join(",")}`,
+    [autoCompactThreshold, startupRulesText, activeContextTurns]
+  );
+
   // Live context budget from sf-core (Tauri IPC or mock server), scoped to this chat's active branch.
   useEffect(() => {
     let cancelled = false;
@@ -2171,15 +2184,21 @@ export function App() {
       auto_compact_threshold_percent: autoCompactThreshold,
     })
       .then((b) => {
-        if (!cancelled) setContextBudget(b);
+        if (!cancelled) {
+          setContextBudget(b);
+          setSyncedBudgetKey(contextBudgetKey);
+        }
       })
       .catch(() => {
-        if (!cancelled) setContextBudget(null);
+        if (!cancelled) {
+          setContextBudget(null);
+          setSyncedBudgetKey(contextBudgetKey);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [startupRulesText, activeContextTurns, autoCompactThreshold]);
+  }, [startupRulesText, activeContextTurns, autoCompactThreshold, contextBudgetKey]);
 
   const projectActivity = useMemo<Record<string, ProjectActivitySummary>>(() => {
     const map: Record<string, ProjectActivitySummary> = {};
@@ -2651,6 +2670,7 @@ export function App() {
                       type="button"
                       className={`token-pill context-budget-pill ${contextBudget.status}`}
                       data-status={contextBudget.status}
+                    data-budget-synced={rulesLoaded && syncedBudgetKey === contextBudgetKey ? "true" : "false"}
                       onClick={() => openContextDrawer()}
                       aria-label="Open Context & Compaction"
                       title={`Context window: ${contextBudget.total_tokens.toLocaleString()} / ${contextBudget.window_tokens.toLocaleString()} tokens (${contextBudget.usage_percent}%) — startup Rules & Memory ${contextBudget.rules_tokens.toLocaleString()}, user turns ${contextBudget.user_tokens.toLocaleString()}, assistant turns ${contextBudget.assistant_tokens.toLocaleString()}. Click to open Context & Compaction.`}
