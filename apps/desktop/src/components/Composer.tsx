@@ -43,6 +43,7 @@ export const SLASH_COMMANDS: SlashCommandItem[] = [
   { command: "/git", description: "Open Local-First Git & PR Workflow Workbench: status, diffs, pre-commit checks, commit & PR drafts" },
   { command: "/live", description: "Open Live Multimodal Mode (Skydive-style audio, screen share, camera & image workbench)" },
   { command: "/3d", description: "Open Local-First 3D Modeling Workbench (parametric CAD, STL/OBJ export)" },
+  { command: "/focus", description: "Toggle distraction-free Conversation Focus Mode (Ctrl+Shift+O)" },
   { command: "/settings", description: "Open Settings" },
 ];
 

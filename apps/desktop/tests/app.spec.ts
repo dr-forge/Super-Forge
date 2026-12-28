@@ -2842,4 +2842,46 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await page.getByTestId("usage-clear-workflow-cap-btn").click();
     await expect(page.getByTestId("usage-workflow-cap-audio_overview")).toHaveCount(0);
   });
+
+  test("Conversation Focus Mode (/focus & Ctrl+Shift+O) hides sidebars while preserving draft and artifact", async ({ page }) => {
+    await page.goto("/");
+
+    // Open a recent artifact so both left sidebar and right Artifact Canvas are visible
+    await page.getByTestId("recent-artifacts").locator(".artifact-card").first().click();
+    await expect(page.getByTestId("chat-sidebar")).toBeVisible();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+
+    // Type an unsent draft in the composer
+    const draftText = "Draft message that must survive focus mode toggle";
+    const promptInput = page.getByTestId("prompt-input");
+    await promptInput.fill(draftText);
+
+    // Toggle Conversation Focus Mode ON via Ctrl+Shift+O
+    await page.keyboard.press("Control+Shift+O");
+    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-focus-mode", "true");
+    await expect(page.getByTestId("focus-mode-bar")).toBeVisible();
+    await expect(page.getByTestId("chat-sidebar")).toBeHidden();
+    await expect(page.getByTestId("artifact-canvas")).toBeHidden();
+    await expect(promptInput).toHaveValue(draftText);
+
+    // Exit Focus Mode via the top bar button and verify sidebar, artifact, and draft are restored
+    await page.getByTestId("exit-focus-mode-btn").click();
+    await expect(page.getByTestId("app-shell")).toHaveAttribute("data-focus-mode", "false");
+    await expect(page.getByTestId("focus-mode-bar")).toBeHidden();
+    await expect(page.getByTestId("chat-sidebar")).toBeVisible();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+    await expect(promptInput).toHaveValue(draftText);
+
+    // Verify /focus slash command toggles Focus Mode ON, and Ctrl+Shift+O toggles it OFF
+    await promptInput.fill("/focus");
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("focus-mode-bar")).toBeVisible();
+    await expect(page.getByTestId("chat-sidebar")).toBeHidden();
+    await expect(page.getByTestId("artifact-canvas")).toBeHidden();
+
+    await page.keyboard.press("Control+Shift+O");
+    await expect(page.getByTestId("focus-mode-bar")).toBeHidden();
+    await expect(page.getByTestId("chat-sidebar")).toBeVisible();
+    await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+  });
 });
