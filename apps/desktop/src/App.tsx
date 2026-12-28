@@ -294,6 +294,8 @@ export function App() {
 
   const [theme, setTheme] = useState<ThemeMode>(persisted.theme ?? "dark");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [focusMode, setFocusMode] = useState(false);
+  const focusRestoreRef = useRef<{ sidebarCollapsed: boolean } | null>(null);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("chat");
   const [activeView, setActiveView] = useState<ActiveView>("chat");
 
@@ -1409,6 +1411,10 @@ export function App() {
         setUsageDrawerOpen(true);
         return;
       }
+      if (cmd === "/focus") {
+        toggleFocusMode();
+        return;
+      }
       if (cmd === "/settings") {
         openSettings("models");
         return;
@@ -2078,6 +2084,19 @@ export function App() {
     updateActiveSession((s) => ({ ...s, temporary: !s.temporary }));
   }, [updateActiveSession]);
 
+  const toggleFocusMode = useCallback(() => {
+    setFocusMode((active) => {
+      if (!active) {
+        focusRestoreRef.current = { sidebarCollapsed };
+        setSidebarCollapsed(true);
+        return true;
+      }
+      setSidebarCollapsed(focusRestoreRef.current?.sidebarCollapsed ?? false);
+      focusRestoreRef.current = null;
+      return false;
+    });
+  }, [sidebarCollapsed]);
+
   // Global keyboard shortcuts (Ctrl/Cmd+K or Ctrl/Cmd+P for Search/Command Palette, Esc for Dictation)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -2090,17 +2109,21 @@ export function App() {
       } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
         e.preventDefault();
         setMemoryDrawerOpen((v) => !v);
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "o") {
+        e.preventDefault();
+        toggleFocusMode();
       } else if (e.key === "Escape" && dictationState !== "idle") {
         cancelDictation();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [dictationState, cancelDictation]);
+  }, [dictationState, cancelDictation, toggleFocusMode]);
 
   const paletteActions: PaletteAction[] = useMemo(
     () => [
       { id: "new", label: "New chat", section: "Chat", shortcut: "Ctrl+K", onRun: handleNewChat },
+      { id: "focus-mode", label: focusMode ? "Exit Conversation Focus Mode (/focus)" : "Enter Conversation Focus Mode (/focus)", section: "Workspace", shortcut: "Ctrl+Shift+O", onRun: toggleFocusMode },
       { id: "live-multimodal", label: "Live Multimodal Mode (/live)", section: "Workspace", shortcut: "/live", onRun: () => setLiveDrawerOpen(true) },
       { id: "modeling-3d", label: "3D Modeling Workbench (/3d)", section: "Workspace", shortcut: "/3d", onRun: () => setModeling3dOpen(true) },
       { id: "audio-overview", label: "Audio Overview Studio (/audio)", section: "Workspace", shortcut: "/audio", onRun: () => setAudioOverviewOpen(true) },
@@ -2257,7 +2280,13 @@ export function App() {
   const isEmptyHome = activeView === "chat" && (activeSession?.messages.length ?? 0) === 0;
 
   return (
-    <div className="app-shell" data-theme={theme} data-testid="app-shell">
+    <div
+      className={`app-shell${focusMode ? " focus-mode" : ""}`}
+      data-theme={theme}
+      data-focus-mode={focusMode ? "true" : "false"}
+      data-testid="app-shell"
+    >
+      {!focusMode && (
       <ChatSidebar
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed((v) => !v)}
@@ -2294,9 +2323,23 @@ export function App() {
         onOpenSearch={() => setPaletteOpen(true)}
         onOpenSettings={() => openSettings("models")}
       />
+      )}
 
       <div className="main-area">
         <main className="chat-column">
+          {focusMode && (
+            <div className="focus-mode-bar" role="status" data-testid="focus-mode-bar">
+              <span>Conversation Focus Mode — sidebars hidden, draft preserved</span>
+              <button
+                type="button"
+                className="ghost-btn"
+                onClick={toggleFocusMode}
+                data-testid="exit-focus-mode-btn"
+              >
+                Exit Focus (Ctrl+Shift+O)
+              </button>
+            </div>
+          )}
           {gatingNotice && (
             <div className="gating-banner" role="status" data-testid="gating-banner">
               <div>
@@ -2588,6 +2631,16 @@ export function App() {
                     data-testid="open-subagents-btn"
                   >
                     Agents
+                  </button>
+                  <button
+                    type="button"
+                    className={`ghost-btn focus-toggle ${focusMode ? "active" : ""}`}
+                    aria-pressed={focusMode}
+                    onClick={toggleFocusMode}
+                    title="Toggle Conversation Focus Mode (/focus · Ctrl+Shift+O)"
+                    data-testid="focus-mode-toggle"
+                  >
+                    {focusMode ? "Focus ✓" : "Focus"}
                   </button>
                   <button
                     type="button"
@@ -2999,7 +3052,7 @@ export function App() {
           )}
         </main>
 
-        {activeArtifact && (
+        {!focusMode && activeArtifact && (
           <ArtifactCanvas
             title={activeArtifact.title}
             code={activeArtifact.code}
