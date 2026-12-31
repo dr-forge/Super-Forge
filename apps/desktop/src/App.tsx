@@ -127,6 +127,15 @@ import {
 } from "./types/domain";
 
 const STORAGE_KEY = "super-forge.workspace.v1";
+const DRAFT_STORAGE_KEY = "super-forge.composer-draft.v1";
+
+function loadDraft(): string {
+  try {
+    return window.localStorage.getItem(DRAFT_STORAGE_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
 
 const INITIAL_CHAT_MODELS: ModelRef[] = [
   { id: "qwen2.5-coder-7b-q4", displayName: "Qwen2.5-Coder 7B", provider: "llama_cpp" },
@@ -375,7 +384,20 @@ export function App() {
     persisted.artifacts && persisted.artifacts.length > 0 ? persisted.artifacts : INITIAL_ARTIFACTS
   );
 
-  const [input, setInput] = useState("");
+  const [input, setInput] = useState(loadDraft);
+  const draftIsPrivate = activeSession?.temporary ?? false;
+
+  // Autosave the unsent composer draft so a reload, crash, or quit never loses it.
+  // Temporary (private) chats never write their drafts to disk.
+  useEffect(() => {
+    try {
+      if (input && !draftIsPrivate) window.localStorage.setItem(DRAFT_STORAGE_KEY, input);
+      else window.localStorage.removeItem(DRAFT_STORAGE_KEY);
+    } catch {
+      // Ignore storage quota errors
+    }
+  }, [input, draftIsPrivate]);
+
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const [contextMode, setContextMode] = useState<ContextAttachMode>("inline");
   const [attachBudget, setAttachBudget] = useState<number>(1200);

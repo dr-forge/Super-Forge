@@ -2883,5 +2883,41 @@ test.describe("Super Forge Desktop Pre-v0.1 Suite", () => {
     await expect(page.getByTestId("focus-mode-bar")).toBeHidden();
     await expect(page.getByTestId("chat-sidebar")).toBeVisible();
     await expect(page.getByTestId("artifact-canvas")).toBeVisible();
+
+    // A sidebar the user collapsed before Focus Mode stays collapsed after exiting it
+    await page.getByTestId("collapse-sidebar-btn").click();
+    await expect(page.getByTestId("expand-sidebar-btn")).toBeVisible();
+    await page.keyboard.press("Control+Shift+O");
+    await expect(page.getByTestId("focus-mode-bar")).toBeVisible();
+    await page.keyboard.press("Control+Shift+O");
+    await expect(page.getByTestId("focus-mode-bar")).toBeHidden();
+    await expect(page.getByTestId("expand-sidebar-btn")).toBeVisible();
+    await expect(page.getByTestId("chat-sidebar")).toBeHidden();
+  });
+
+  test("Composer draft autosave survives reload, clears after sending, and is never saved in Temporary chats", async ({ page }) => {
+    await page.goto("/");
+    const promptInput = page.getByTestId("prompt-input");
+
+    // An unsent draft comes back after the app reloads
+    const draftText = "Half-written question that must survive a restart";
+    await promptInput.fill(draftText);
+    await page.reload();
+    await expect(promptInput).toHaveValue(draftText);
+
+    // Sending the message clears the saved draft
+    await page.getByTestId("send-btn").click();
+    await expect(page.getByTestId("message-assistant")).toHaveCount(1);
+    await expect(promptInput).toHaveValue("");
+    await page.reload();
+    await expect(promptInput).toHaveValue("");
+
+    // Drafts typed in a Temporary (No-Memory) chat are not kept after reload
+    await page.getByTestId("new-chat-btn").click();
+    await page.getByTestId("home-temporary-chat-toggle").click();
+    await expect(page.getByTestId("home-temporary-chat-toggle")).toHaveAttribute("aria-pressed", "true");
+    await promptInput.fill("Private draft that must not be written to disk");
+    await page.reload();
+    await expect(promptInput).toHaveValue("");
   });
 });
