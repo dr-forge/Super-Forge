@@ -69,3 +69,59 @@
   - **Fast / Decision slot:** `nvidia/NVIDIA-Nemotron-Labs-Dory2.0-4B-GGUF` (4B, fast local option), `gemma-4-e4b` GGUF, and Ollama's `pplx-decider` (27B router model for higher-RAM machines).
   - **Local Audio (STT / TTS):** Evaluate `TelegramMessenger/TinyASR` (local speech recognition) and `neuphonic/neutts-mini-1` (local TTS) alongside Parakeet and Kokoro.
   - Source: https://trendoday.com/hugging-face/models
+
+---
+
+## 2026-12-31
+
+### Findings (Dec 28–31, 2026)
+
+- **Anthropic Claude (Desktop, Cowork, Code)**
+  - **Claude Desktop release (Dec 31, bundles Claude Code 2.1.358):** Fixed most cases of messages getting lost when you press Stop before Claude reads them or the app crashes right after sending; fixed attached files in cloud and SSH sessions getting lost when the app reloads or crashes before you send; a message lost while quitting during an upload now comes back in the message box. Also fixed Windows low-memory crashes and a Git worktree cleanup bug that could lose unfinished files.
+    - Source: https://claude.com/docs/cowork/changelog
+  - **Claude Code:** No new version after 2.1.358 (Dec 24) as of Dec 31.
+    - Source: https://www.gradually.ai/changelogs/claude-code/
+
+- **OpenAI Codex CLI**
+  - No new stable release in this window; the latest stable is still rust-v0.180.0 (Dec 22).
+    - Source: https://whatisthelatest.ai/latest/codex-cli/
+
+- **OpenCode**
+  - **v2.7.0 (Dec 29):** Code Mode scripts can call allowlisted OpenCode API routes, gated by a new `opencode_api` permission.
+    - Source: https://data.openchamber.dev/news/agents/opencode/
+
+- **Google Antigravity & Gemini**
+  - **Antigravity CLI 1.6.5 (Dec 29) and 1.6.6 (Dec 30):** Faster streaming and `/resume`, model quota bucket info, faster startup, Remote Control WebRTC improvements, and auth/remote fixes.
+    - Source: https://latest.md/antigravity/2026-12
+  - **Google December AI recap (Dec 29):** Gemini Helium (top-tier quality with over 40% fewer output tokens), Gemini Titanium (security-focused model), Nano Banana 3 image editing, Lyria 4 music, and Gemini Live Duplex 1.
+    - Source: https://blog.google/innovation-and-ai/technology/ai/google-ai-updates-december-2026/
+
+- **Local Model Runtimes**
+  - **Ollama v0.41.0-rc1 (reported Dec 31):** Release candidate that swaps the desktop webview for native windows on macOS and Windows, routes chats through Ollama's agent, and sorts model picker suggestions by how much memory your machine has. Latest stable remains 0.40.26 (Dec 25).
+    - Sources: https://fosspost.org/blog/ollama-0-41-release-candidate-replaces-desktop-webview-with-native-windows/ , https://latest.md/ollama
+  - **llama.cpp b13726–b13735 (Dec 27):** Ten builds of backend and CUDA work; b13733 adds an opt-in `--act-type bf16` option (and `-at` in `llama-bench`) to keep activations in BF16 instead of F32.
+    - Source: https://fosspost.org/blog/llama-cpp-ships-ten-new-builds-with-opt-in-bf16-activations-and-cuda-improvements
+  - **LM Studio:** No release after 0.4.32 in this window (its notes include stalled Hugging Face download auto-reconnect and DeepSeek V4.1 reasoning/tool-call parsing).
+    - Source: https://lmstudio.ai/changelog/lmstudio
+
+- **Open-Weight Releases (Dec 28–31)**
+  - Agnes 3.1 Flash (Apache 2.0 coding model, 1M context, Dec 31), Xing4.1-Flash (285B MoE with 17B active, Apache 2.0, Dec 30), Kanti Tiny (254 KB Apache 2.0 TTS, Dec 29), DreamLite2 (ByteDance 0.39B image model, non-commercial), Kandinsky3D-geo (image-to-3D), and Meta's Stem Fission (MIT music source separation).
+    - Source: https://theopenweights.com/news
+  - None of these were added to the curated catalog this week: they are either too large for a typical desktop, non-commercial, or not yet verified as GGUF files on huggingface.co.
+
+- **Community (dr-forge/Super-Forge):** No open issues, pull requests, or discussions this week, and no review comments on PR #4.
+
+---
+
+### Implemented This Week
+
+- **Unsent drafts survive a reload, crash, or quit:** Whatever you have typed in the message box is saved on your computer as you type and comes back when Super Forge reopens. Sending the message clears it, and Temporary (No-Memory) chats never save their drafts. Inspired by Claude Desktop's Dec 31 fixes for messages lost on crash or quit, and the "Unsent Message Retry on Restart" idea from last week's backlog.
+- **Focus Mode leaves your sidebar the way you had it:** Turning Focus Mode on and off no longer touches the sidebar's collapsed setting, so a sidebar you collapsed stays collapsed afterward. This also removes extra state-juggling code from the Focus Mode toggle.
+
+---
+
+### Remaining Ideas
+
+- Everything from the Dec 28 backlog except "Unsent Message Retry on Restart" (drafts now autosave; attachments are not yet saved with the draft).
+- **Memory-aware model suggestions:** Sort the curated catalog by what fits the machine's RAM/VRAM, similar to the Ollama v0.41.0-rc1 model picker.
+- **BF16 activations option for llama.cpp:** Expose `--act-type bf16` as an advanced setting for recent NVIDIA cards once it lands in a stable llama.cpp build.
