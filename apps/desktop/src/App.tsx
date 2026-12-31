@@ -295,7 +295,6 @@ export function App() {
   const [theme, setTheme] = useState<ThemeMode>(persisted.theme ?? "dark");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
-  const focusRestoreRef = useRef<{ sidebarCollapsed: boolean } | null>(null);
   const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>("chat");
   const [activeView, setActiveView] = useState<ActiveView>("chat");
 
@@ -2084,18 +2083,8 @@ export function App() {
     updateActiveSession((s) => ({ ...s, temporary: !s.temporary }));
   }, [updateActiveSession]);
 
-  const toggleFocusMode = useCallback(() => {
-    setFocusMode((active) => {
-      if (!active) {
-        focusRestoreRef.current = { sidebarCollapsed };
-        setSidebarCollapsed(true);
-        return true;
-      }
-      setSidebarCollapsed(focusRestoreRef.current?.sidebarCollapsed ?? false);
-      focusRestoreRef.current = null;
-      return false;
-    });
-  }, [sidebarCollapsed]);
+  // The sidebar is unmounted while Focus Mode is on, so its collapsed state survives untouched.
+  const toggleFocusMode = useCallback(() => setFocusMode((active) => !active), []);
 
   // Global keyboard shortcuts (Ctrl/Cmd+K or Ctrl/Cmd+P for Search/Command Palette, Esc for Dictation)
   useEffect(() => {
