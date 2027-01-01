@@ -82,6 +82,22 @@ export interface CatalogEntry {
   tags: string[];
 }
 
+/** One model's in-app download, mirroring `sf_models::DownloadJob`. */
+export type DownloadState = "downloading" | "paused" | "completed" | "failed";
+
+export interface DownloadJob {
+  model_id: string;
+  file_name: string;
+  state: DownloadState;
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  /** Bytes already saved when the current run started (0 for a fresh start). */
+  resumed_from_bytes: number;
+  /** Set only after the finished file matched the catalog's SHA-256. */
+  verified_sha256: string | null;
+  error: string | null;
+}
+
 export interface Recommendation {
   entry: CatalogEntry;
   score: number;

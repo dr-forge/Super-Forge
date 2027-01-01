@@ -50,8 +50,8 @@ use sf_decision::{
 };
 use sf_dictation::{pass_a_with_style, CleanupStyle};
 use sf_models::{
-    curated_catalog, detect_hardware, recommend_for_slot, CatalogSlot, PreferencePriority,
-    UserPreferences,
+    curated_catalog, detect_hardware, recommend_for_slot, CatalogSlot, DownloadManager,
+    DownloadRequest, PreferencePriority, UserPreferences,
 };
 use sha2::{Digest, Sha256};
 use tower_http::cors::{Any, CorsLayer};
@@ -70,15 +70,34 @@ pub struct MockServerState {
     pub rag_store: Arc<Mutex<RagStore>>,
     pub workspace_index: Arc<WorkspaceIndex>,
     pub live_store: Arc<Mutex<LiveMultimodalStore>>,
+    pub downloads: DownloadManager,
+}
+
+/// Size of each stand-in catalog model file served from `/mock-downloads`.
+const MOCK_MODEL_BYTES: usize = 384 * 1024;
+/// `/mock-downloads` streams one chunk per tick so pause and resume can be exercised.
+const MOCK_DOWNLOAD_CHUNK_BYTES: usize = 8 * 1024;
+const MOCK_DOWNLOAD_CHUNK_DELAY: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// Deterministic stand-in bytes for a catalog file, so no real weights are fetched.
+fn mock_model_payload(file_name: &str) -> Bytes {
+    let pattern = format!("SF-MOCK-WEIGHTS:{file_name};");
+    pattern.bytes().cycle().take(MOCK_MODEL_BYTES).collect::<Vec<u8>>().into()
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes).iter().map(|b| format!("{:02x}", b)).collect()
 }
 
 impl Default for MockServerState {
     fn default() -> Self {
-        let mut files = HashMap::new();
-        files.insert(
-            "qwen2.5-coder-7b-instruct-q4_k_m.gguf".into(),
-            Bytes::from_static(b"SF-MOCK-GGUF-QWEN2.5-CODER-7B-Q4KM-WEIGHTS-000111222333"),
-        );
+        let mut files: HashMap<String, Bytes> = curated_catalog()
+            .into_iter()
+            .map(|entry| {
+                let payload = mock_model_payload(&entry.filename);
+                (entry.filename, payload)
+            })
+            .collect();
         files.insert(
             "parakeet-tdt-0.6b.onnx".into(),
             Bytes::from_static(b"SF-MOCK-ONNX-PARAKEET-TDT-0.6B-STT-WEIGHTS-444555666"),
@@ -96,6 +115,9 @@ impl Default for MockServerState {
             rag_store: Arc::new(Mutex::new(RagStore::with_defaults())),
             workspace_index: Arc::new(WorkspaceIndex::with_defaults()),
             live_store: Arc::new(Mutex::new(LiveMultimodalStore::new())),
+            downloads: DownloadManager::new(
+                std::env::temp_dir().join(format!("sf-mock-models-{}", Uuid::new_v4())),
+            ),
         }
     }
 }
@@ -114,6 +136,8 @@ pub fn build_router(state: MockServerState) -> Router {
         .route("/api/hardware", get(api_hardware))
         .route("/api/catalog", get(api_catalog))
         .route("/api/recommend", get(api_recommend))
+        .route("/api/downloads", get(api_downloads_list).post(api_downloads_start))
+        .route("/api/downloads/{model_id}/pause", post(api_downloads_pause))
         .route("/api/dictation/cleanup", post(api_dictation_cleanup))
         .route("/api/mcp/plugins", get(api_mcp_plugins))
         .route("/api/mcp/plugins/{id}/toggle", post(api_toggle_mcp_plugin))
@@ -545,43 +569,105 @@ async fn mock_download(
             .body(Body::from("mock model file not found"))
             .unwrap();
     };
+    let sha256 = sha256_hex(payload);
 
-    let sha256: String = {
-        let mut h = Sha256::new();
-        h.update(payload);
-        h.finalize().iter().map(|b| format!("{:02x}", b)).collect()
-    };
+    let range_start = headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("bytes=")?.strip_suffix('-')?.parse::<usize>().ok());
 
-    if let Some(range_val) = headers.get(header::RANGE).and_then(|v| v.to_str().ok()) {
-        if let Some(start_str) = range_val
-            .strip_prefix("bytes=")
-            .and_then(|r| r.strip_suffix('-'))
-        {
-            if let Ok(start) = start_str.parse::<usize>() {
-                if start >= payload.len() {
-                    return Response::builder()
-                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                        .header("X-Sha256", sha256)
-                        .body(Body::empty())
-                        .unwrap();
-                }
-                let slice = payload.slice(start..);
-                return Response::builder()
-                    .status(StatusCode::PARTIAL_CONTENT)
-                    .header(header::CONTENT_LENGTH, slice.len())
-                    .header("X-Sha256", sha256)
-                    .body(Body::from(slice))
-                    .unwrap();
-            }
+    let (builder, body) = match range_start {
+        Some(start) if start >= payload.len() => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{}", payload.len()))
+                .header("X-Sha256", sha256)
+                .body(Body::empty())
+                .unwrap();
         }
-    }
+        Some(start) => (
+            Response::builder().status(StatusCode::PARTIAL_CONTENT).header(
+                header::CONTENT_RANGE,
+                format!("bytes {start}-{}/{}", payload.len() - 1, payload.len()),
+            ),
+            payload.slice(start..),
+        ),
+        None => (Response::builder().status(StatusCode::OK), payload.clone()),
+    };
+    let content_length = body.len();
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_LENGTH, payload.len())
+    let chunks = stream::unfold((body, true), |(mut rest, first)| async move {
+        if rest.is_empty() {
+            return None;
+        }
+        if !first {
+            tokio::time::sleep(MOCK_DOWNLOAD_CHUNK_DELAY).await;
+        }
+        let chunk = rest.split_to(rest.len().min(MOCK_DOWNLOAD_CHUNK_BYTES));
+        Some((Ok::<Bytes, Infallible>(chunk), (rest, false)))
+    });
+    builder
+        .header(header::CONTENT_LENGTH, content_length)
         .header("X-Sha256", sha256)
-        .body(Body::from(payload.clone()))
+        .body(Body::from_stream(chunks))
         .unwrap()
+}
+
+async fn api_downloads_list(State(state): State<MockServerState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "jobs": state.downloads.list() }))
+}
+
+#[derive(Deserialize)]
+struct StartDownloadReq {
+    model_id: String,
+}
+
+/// Starts or resumes a catalog model download. The mock fetches the model's
+/// stand-in file from its own `/mock-downloads` route instead of Hugging Face.
+async fn api_downloads_start(
+    State(state): State<MockServerState>,
+    headers: HeaderMap,
+    Json(req): Json<StartDownloadReq>,
+) -> Response {
+    let Some(entry) = curated_catalog().into_iter().find(|e| e.id == req.model_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({ "error": format!("unknown model {}", req.model_id) })),
+        )
+            .into_response();
+    };
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("127.0.0.1:4177");
+    let request = DownloadRequest {
+        model_id: entry.id,
+        url: format!("http://{host}/mock-downloads/{}", entry.filename),
+        expected_sha256: sha256_hex(&state.files[&entry.filename]),
+        file_name: entry.filename,
+    };
+    match state.downloads.start(request) {
+        Ok(job) => Json(job).into_response(),
+        Err(err) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
+}
+
+async fn api_downloads_pause(
+    State(state): State<MockServerState>,
+    Path(model_id): Path<String>,
+) -> Response {
+    match state.downloads.pause(&model_id).await {
+        Ok(job) => Json(job).into_response(),
+        Err(err) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({ "error": err.to_string() })),
+        )
+            .into_response(),
+    }
 }
 
 async fn api_hardware() -> Json<serde_json::Value> {
@@ -2100,6 +2186,77 @@ mod tests {
         format!("http://{addr}")
     }
 
+    async fn poll_download(
+        client: &reqwest::Client,
+        base_url: &str,
+        model_id: &str,
+        done: impl Fn(&serde_json::Value) -> bool,
+    ) -> serde_json::Value {
+        for _ in 0..300 {
+            let list: serde_json::Value = client
+                .get(format!("{base_url}/api/downloads"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            let job = list["jobs"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|j| j["model_id"] == model_id)
+                .cloned()
+                .unwrap();
+            if done(&job) {
+                return job;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        panic!("download of {model_id} did not reach the expected state");
+    }
+
+    #[tokio::test]
+    async fn downloads_api_pauses_resumes_and_verifies_a_catalog_model() {
+        let base_url = spawn_server().await;
+        let client = reqwest::Client::new();
+        let model_id = "parakeet-tdt-0.6b-onnx";
+        let start = |id: &'static str| {
+            client
+                .post(format!("{base_url}/api/downloads"))
+                .json(&serde_json::json!({ "model_id": id }))
+                .send()
+        };
+
+        let unknown = start("no-such-model").await.unwrap();
+        assert_eq!(unknown.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let started: serde_json::Value = start(model_id).await.unwrap().json().await.unwrap();
+        assert_eq!(started["state"], "downloading");
+        assert_eq!(start(model_id).await.unwrap().status(), reqwest::StatusCode::CONFLICT);
+
+        poll_download(&client, &base_url, model_id, |j| j["downloaded_bytes"].as_u64() > Some(0)).await;
+        let paused: serde_json::Value = client
+            .post(format!("{base_url}/api/downloads/{model_id}/pause"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(paused["state"], "paused");
+        let paused_at = paused["downloaded_bytes"].as_u64().unwrap();
+        assert!(paused_at > 0 && paused_at < MOCK_MODEL_BYTES as u64);
+
+        start(model_id).await.unwrap();
+        let done = poll_download(&client, &base_url, model_id, |j| j["state"] != "downloading").await;
+        let expected = mock_model_payload("encoder-model.int8.onnx");
+        assert_eq!(done["state"], "completed");
+        assert_eq!(done["resumed_from_bytes"].as_u64(), Some(paused_at));
+        assert_eq!(done["total_bytes"].as_u64(), Some(expected.len() as u64));
+        assert_eq!(done["verified_sha256"], sha256_hex(&expected));
+    }
+
     #[tokio::test]
     async fn end_to_end_decision_routing_and_resumable_download_against_mock_server() {
         let base_url = spawn_server().await;
@@ -2135,7 +2292,7 @@ mod tests {
 
         let downloader = ResumableDownloader::new();
         let res = downloader
-            .download(&dl_url, &dest, Some(&expected_sha), |_| {})
+            .download(&dl_url, &dest, Some(&expected_sha), std::future::pending(), |_| {})
             .await
             .unwrap();
         assert!(res.resumed);

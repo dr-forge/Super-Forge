@@ -7,6 +7,8 @@ export const DICTATION_COMMAND_PRESETS: { id: string; label: string; instruction
   { id: "bulletize", label: "Bulletize", instruction: "Turn the highlighted text into concise bullet points." },
 ];
 import { cleanupDictationPassA } from "../lib/api";
+import { useModelDownloads } from "../lib/modelDownloads";
+import { ModelDownloadButton, ModelDownloadStatus } from "./ModelDownload";
 import {
   CatalogSlot,
   DictationStyle,
@@ -148,6 +150,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   );
   const [dictationTestOutput, setDictationTestOutput] = useState<string>("");
   const [dictationTestBusy, setDictationTestBusy] = useState(false);
+  const downloads = useModelDownloads(open && activeTab === "models");
 
   const handleRunDictationCleanupTest = async () => {
     setDictationTestBusy(true);
@@ -311,6 +314,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     <h3>Curated Hugging Face Catalog & Recommender</h3>
                     <p className="settings-hint">
                       Hardware-aware recommendations scored against detected RAM and VRAM.
+                      Download a model right here: pause any time, resume later, and every file is
+                      checked against its published SHA-256 fingerprint before it is marked ready.
                     </p>
                   </div>
                   <div className="recommender-controls">
@@ -340,6 +345,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </div>
 
+                {downloads.error && (
+                  <div className="download-error" role="alert" data-testid="download-error">
+                    {downloads.error}
+                  </div>
+                )}
                 <div className="rec-list" data-testid="recommendations-list">
                   {loadingRecs && <div className="empty-note">Loading recommendations...</div>}
                   {!loadingRecs &&
@@ -363,8 +373,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <span>·</span>
                             <span>{rec.reason}</span>
                           </div>
+                          <ModelDownloadStatus modelId={rec.entry.id} job={downloads.jobs[rec.entry.id]} />
                         </div>
-                        <button
+                        <div className="rec-actions">
+                          <ModelDownloadButton
+                            modelId={rec.entry.id}
+                            job={downloads.jobs[rec.entry.id]}
+                            onStart={downloads.start}
+                            onPause={downloads.pause}
+                          />
+                          <button
                           type="button"
                           className="primary-sm-btn"
                           data-testid={`activate-model-${rec.entry.id}`}
@@ -377,7 +395,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           }
                         >
                           Activate
-                        </button>
+                          </button>
+                        </div>
                       </div>
                     ))}
                 </div>

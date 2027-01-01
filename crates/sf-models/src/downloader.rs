@@ -1,3 +1,4 @@
+use std::future::Future;
 use std::path::{Path, PathBuf};
 
 use futures_util::StreamExt;
@@ -19,6 +20,10 @@ pub enum DownloadError {
     Io(#[from] std::io::Error),
     #[error("SHA-256 mismatch: expected {expected}, got {actual}")]
     ChecksumMismatch { expected: String, actual: String },
+    /// The caller's stop signal fired. The `.part` file is kept so the next
+    /// call resumes from `downloaded_bytes`.
+    #[error("download stopped at {downloaded_bytes} bytes")]
+    Stopped { downloaded_bytes: u64 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -72,14 +77,19 @@ impl ResumableDownloader {
         }
     }
 
-    pub async fn download<F>(
+    /// Downloads `url` to `dest_path`, resuming from `<dest_path>.part` when it exists.
+    /// When `stop` completes, the partial file is flushed and kept, and the call
+    /// returns [`DownloadError::Stopped`].
+    pub async fn download<S, F>(
         &self,
         url: &str,
         dest_path: &Path,
         expected_sha256: Option<&str>,
+        stop: S,
         mut on_progress: F,
     ) -> Result<DownloadResult, DownloadError>
     where
+        S: Future<Output = ()>,
         F: FnMut(DownloadProgress),
     {
         if let Some(parent) = dest_path.parent() {
@@ -205,8 +215,19 @@ impl ResumableDownloader {
         };
 
         let mut stream = resp.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
+        tokio::pin!(stop);
+        loop {
+            let chunk = tokio::select! {
+                biased;
+                () = &mut stop => {
+                    file.flush().await?;
+                    return Err(DownloadError::Stopped { downloaded_bytes });
+                }
+                next = stream.next() => match next {
+                    Some(chunk) => chunk?,
+                    None => break,
+                },
+            };
             file.write_all(&chunk).await?;
             downloaded_bytes += chunk.len() as u64;
             on_progress(DownloadProgress {
@@ -345,7 +366,7 @@ mod tests {
         let downloader = ResumableDownloader::new();
         let mut progress_events = Vec::new();
         let res = downloader
-            .download(&url, &dest, Some(&expected_sha), |p| progress_events.push(p))
+            .download(&url, &dest, Some(&expected_sha), std::future::pending(), |p| progress_events.push(p))
             .await
             .expect("resumed download should succeed");
 
@@ -360,7 +381,7 @@ mod tests {
         // Test checksum mismatch rejection
         let bad_dest = tmp_dir.join("bad.gguf");
         let err = downloader
-            .download(&url, &bad_dest, Some("0000000000000000"), |_| {})
+            .download(&url, &bad_dest, Some("0000000000000000"), std::future::pending(), |_| {})
             .await
             .expect_err("expected checksum mismatch");
         assert!(matches!(err, DownloadError::ChecksumMismatch { .. }));
@@ -393,7 +414,7 @@ mod tests {
         fs::write(&part_no_sha, &stale_bytes).await.unwrap();
 
         let res1 = downloader
-            .download(&url, &dest_no_sha, None, |_| {})
+            .download(&url, &dest_no_sha, None, std::future::pending(), |_| {})
             .await
             .expect("should discard stale oversized .part and download fresh");
         assert!(!res1.resumed, "fresh restart after 416 must not report resumed");
@@ -408,7 +429,7 @@ mod tests {
         fs::write(&part_with_sha, &stale_bytes).await.unwrap();
 
         let res2 = downloader
-            .download(&url, &dest_with_sha, Some(&expected_sha), |_| {})
+            .download(&url, &dest_with_sha, Some(&expected_sha), std::future::pending(), |_| {})
             .await
             .expect("should discard stale .part and succeed with matching sha256");
         assert!(!res2.resumed);
@@ -421,7 +442,7 @@ mod tests {
         fs::write(&part_complete, &payload).await.unwrap();
 
         let res3 = downloader
-            .download(&url, &dest_complete, Some(&expected_sha), |_| {})
+            .download(&url, &dest_complete, Some(&expected_sha), std::future::pending(), |_| {})
             .await
             .expect("exact-length complete .part should finalize cleanly");
         assert!(res3.resumed);

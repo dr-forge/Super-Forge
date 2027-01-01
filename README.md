@@ -12,7 +12,7 @@ Super Forge itself is a desktop AI workspace that runs on your own computer. You
 
 - **Pick your models, your way.** Connect a cloud API or a local model. Super Forge looks for Ollama and `llama.cpp` on your machine and tells you whether they are up and running. Replies stream in as they are written, and you can stop them at any time.
 - **Let a Decision Model choose.** Set your default chat model to Auto-Delegate, and a separate Decision Model picks which model should handle each task.
-- **Find a local model that fits your computer.** Super Forge checks your hardware and suggests models from a curated list of popular Hugging Face models.
+- **Find a local model that fits your computer, then download it in one click.** Super Forge checks your hardware and suggests models from a curated list of popular Hugging Face models. Press **Download** next to any suggestion and watch the progress bar fill. Need your bandwidth back? Press **Pause**, and pick up later with **Resume** exactly where you stopped, even after closing Settings. When the last byte arrives, Super Forge checks the file's SHA-256 fingerprint against the one the model's publisher lists, and only then marks it **Verified**. A file that doesn't match is thrown away, never kept, and you can simply press **Retry**.
 - **Work side by side with Artifacts.** Open a document or piece of code in a panel next to the chat. Ask for changes, then review them line by line and accept or reject each change on its own.
 - **Try a different path without losing the first one.** Branch a chat at any message and switch between branches. Super Forge also saves a checkpoint before every prompt, so you can rewind to an earlier point.
 - **Ask for a plan before anything happens.** Plan Mode has the assistant lay out its steps as a checklist. Nothing runs until you approve it.
@@ -37,7 +37,7 @@ v0.1 is a working Linux desktop prototype. A lot of it is real. Some parts are e
 - A native Linux desktop app.
 - Chat with cloud or local models through OpenAI-compatible services, with streaming replies and a Stop button.
 - Detection and health checks for local Ollama and `llama.cpp`.
-- Hardware detection and model suggestions. A downloader that can resume interrupted downloads and checks every file is built and tested in the Rust core, but it is not yet connected to a download button in the app.
+- Hardware detection, model suggestions, and in-app model downloads with pause, resume, and fingerprint checks. The automated tests run the whole flow (download, pause, resume, verify, activate) against the built-in test server, which sends small stand-in files instead of real multi-gigabyte models. The desktop app points the same downloader at the real Hugging Face files, and every catalog entry now carries the real fingerprint published on Hugging Face, but a full-size real download has not yet been run by the test suite.
 - Chat branching, checkpoints, and rewind.
 - The Artifact panel with line-by-line change review.
 - The Git & PR Workbench, which runs real `git` commands on your repository (read-only).
@@ -110,7 +110,7 @@ npm --prefix apps/desktop run test:e2e
 
 - **Rust core** (`crates/`): five small libraries handle chat and workspace logic, model downloads and local runtimes, the Decision Model, dictation, and a local mock model server used for testing.
 - **Desktop app** (`apps/desktop`): a Tauri v2 shell with a React and TypeScript interface.
-- **Tests**: Rust workspace tests and 69 headless browser tests of the interface, all passing. Every pull request runs them in GitHub Actions across Linux and Windows, including native desktop builds on both platforms.
+- **Tests**: Rust workspace tests and 72 headless browser tests of the interface, all passing. Every pull request runs them in GitHub Actions across Linux and Windows, including native desktop builds on both platforms.
 - **Background reading**: notes from the research done before v0.1 are in [`docs/pre-v0.1-research.md`](docs/pre-v0.1-research.md).
 
 ## Contributing
