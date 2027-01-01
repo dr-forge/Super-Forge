@@ -5,6 +5,7 @@ import {
   ArtifactDiff,
   CatalogSlot,
   DiffApplyResult,
+  DownloadJob,
   SubAgentBatchReport,
   SubAgentRole,
   SubAgentTask,
@@ -700,6 +701,29 @@ async function postJson<T>(path: string, body: unknown): Promise<T> {
     throw new Error(message);
   }
   return res.json();
+}
+
+/** In-app model downloads (Tauri IPC in desktop, mock server HTTP in web/Playwright). */
+export async function listModelDownloads(): Promise<DownloadJob[]> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<DownloadJob[]>("list_model_downloads");
+  const res = await fetch(`${MOCK_BASE}/api/downloads`);
+  if (!res.ok) throw new Error(`Downloads fetch failed: ${res.status}`);
+  const body: { jobs: DownloadJob[] } = await res.json();
+  return body.jobs;
+}
+
+/** Starts a catalog model download, or resumes it when paused or failed. */
+export async function startModelDownload(modelId: string): Promise<DownloadJob> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<DownloadJob>("start_model_download", { modelId });
+  return postJson<DownloadJob>("/api/downloads", { model_id: modelId });
+}
+
+export async function pauseModelDownload(modelId: string): Promise<DownloadJob> {
+  const invoke = tauriInvoke();
+  if (invoke) return invoke<DownloadJob>("pause_model_download", { modelId });
+  return postJson<DownloadJob>(`/api/downloads/${encodeURIComponent(modelId)}/pause`, {});
 }
 
 /** Live context window budget (Tauri IPC in desktop, mock server HTTP in web/Playwright). */

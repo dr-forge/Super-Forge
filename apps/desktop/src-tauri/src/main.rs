@@ -37,8 +37,10 @@ use sf_decision::{
 use sf_dictation::{pass_a_deterministic, pass_a_with_style, CleanupStyle};
 use sf_models::{
     curated_catalog, detect_hardware, recommend_for_slot, CatalogEntry, CatalogSlot,
-    HardwareProfile, PreferencePriority, Recommendation, UserPreferences,
+    DownloadJob, DownloadManager, DownloadRequest, HardwareProfile, PreferencePriority,
+    Recommendation, UserPreferences,
 };
+use tauri::Manager;
 
 #[tauri::command]
 fn get_hardware_profile() -> HardwareProfile {
@@ -62,6 +64,40 @@ fn recommend_models(slot: CatalogSlot, priority: PreferencePriority) -> Vec<Reco
             max_disk_mb: None,
         },
     )
+}
+
+#[tauri::command]
+fn list_model_downloads(downloads: tauri::State<'_, DownloadManager>) -> Vec<DownloadJob> {
+    downloads.list()
+}
+
+/// Starts or resumes downloading a catalog model from Hugging Face into the
+/// app's data folder, verified against the catalog's SHA-256.
+#[tauri::command]
+async fn start_model_download(
+    model_id: String,
+    downloads: tauri::State<'_, DownloadManager>,
+) -> Result<DownloadJob, String> {
+    let entry = curated_catalog()
+        .into_iter()
+        .find(|e| e.id == model_id)
+        .ok_or_else(|| format!("unknown model {model_id}"))?;
+    downloads
+        .start(DownloadRequest {
+            model_id: entry.id,
+            url: entry.download_url,
+            file_name: entry.filename,
+            expected_sha256: entry.sha256,
+        })
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn pause_model_download(
+    model_id: String,
+    downloads: tauri::State<'_, DownloadManager>,
+) -> Result<DownloadJob, String> {
+    downloads.pause(&model_id).await.map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -818,10 +854,18 @@ fn main() {
         .manage(Mutex::new(RagStore::with_defaults()))
         .manage(WorkspaceIndex::with_defaults())
         .manage(Mutex::new(LiveMultimodalStore::new()))
+        .setup(|app| {
+            let models_dir = app.path().app_data_dir()?.join("models");
+            app.manage(DownloadManager::new(models_dir));
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             get_hardware_profile,
             get_model_catalog,
             recommend_models,
+            list_model_downloads,
+            start_model_download,
+            pause_model_download,
             check_capability,
             clean_dictation_pass_a,
             clean_dictation_with_style,
